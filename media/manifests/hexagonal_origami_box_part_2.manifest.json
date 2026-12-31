@@ -1,0 +1,66 @@
+{
+  "schema_version": "1.0.0",
+  "asset_id": "hexagonal_origami_box_part_2",
+  "act_assignment": "Act III — Across experience levels (part 2 of 2: box lid)",
+  "status": "acquired_and_inspected",
+  "title": "File:Hexagonal_origami_box_part_2.ogv",
+  "source_page_url": "https://commons.wikimedia.org/wiki/File:Hexagonal_origami_box_part_2.ogv",
+  "download_url": "https://upload.wikimedia.org/wikipedia/commons/2/2b/Hexagonal_origami_box_part_2.ogv",
+  "creator": "Slashme",
+  "attribution_required": "Slashme (Wikimedia Commons), CC BY-SA 3.0",
+  "license_id": "CC-BY-SA-3.0",
+  "license_url": "https://creativecommons.org/licenses/by-sa/3.0",
+  "upload_timestamp_utc": "2014-07-06T20:10:47Z",
+  "original_date": "2014-07-06 20:44:28",
+  "declared_description": "How to fold an origami box, part 2: fold approximately into 7ths, using the first part as a guide to fold 1/7 away, then fold the remainder into 6ths.",
+  "mime_type": "application/ogg",
+  "size_bytes": 344599182,
+  "duration_seconds": 677.24,
+  "width": 1440,
+  "height": 1080,
+  "sha1_upstream": "397d026eb5da2b040a48f0e44f572198d62fcb7c",
+  "sha1_local_verified": true,
+  "sha256_local": "b9867d64e44b572f349825466ea2d40cdb73fd6d12a3577660c45002e48d3eda",
+  "local_relative_path": "media/raw/hexagonal_origami_box_part_2.ogv",
+  "ffprobe_summary": {
+    "format_name": "ogg",
+    "duration": "677.240454",
+    "size": "344599182",
+    "bit_rate": "4070627",
+    "streams": [
+      { "index": 0, "codec_type": "video", "codec_name": "theora", "width": 1440, "height": 1080, "r_frame_rate": "25/1" },
+      { "index": 1, "codec_type": "audio", "codec_name": "vorbis", "sample_rate": "44100", "channels": 2 }
+    ]
+  },
+  "inspection_findings": {
+    "inspected_at_utc": "2026-12-31T21:42:00Z",
+    "inspection_method": "Direct inline visual/audio inspection of inspect_000_055.webm (0–55000 ms of source) + ffprobe (note: Wikimedia API reported 1920x1080, actual ffprobe stream is 1440x1080).",
+    "audio_present": true,
+    "spoken_language_observed": "en (clear English narration)",
+    "audio_clarity_notes": "Clear single-speaker English narration explaining how Part 2 builds the lid using the finished Part 1 box body as a sizing gauge.",
+    "visual_clarity_notes": "1440x1080 4:3 frame against dark tabletop. Finished Part 1 hexagonal box sits on table for sizing; glossy printed magazine paper still reduces crease contrast.",
+    "observed_techniques": [
+      "Using finished Part 1 hexagonal box side width to gauge lid tab fold",
+      "Checking neatness of tab fold before beginning division into thirds/sixths"
+    ],
+    "observed_tools_and_materials": [
+      "completed hexagonal box body from Part 1 (used as sizing gauge)",
+      "second printed magazine sheet"
+    ],
+    "timeline_segments": [
+      { "start_ms": 0, "end_ms": 22000, "summary": "Introduces Part 2 (making the lid) and compares tab size to Part 1's 1/8 fold using the completed box." },
+      { "start_ms": 22000, "end_ms": 44000, "summary": "Folds over tab slightly larger than 1/8 (matching one box side) and checks fold neatness." },
+      { "start_ms": 44000, "end_ms": 55000, "summary": "Begins folding remaining paper into thirds to form the six hexagonal sides." }
+    ],
+    "occlusion_and_sampling_risks": [
+      "Busy patterned magazine paper reduces visual crease visibility.",
+      "Part 2 directly depends on having completed Part 1 (cross-video prerequisite).",
+      "Container quirk: FFmpeg warns 'Broken file, keyframe not correctly marked' on source .ogv."
+    ],
+    "third_party_rights_observations": "CC BY-SA 3.0 declared by Slashme. Incidental magazine artwork visible.",
+    "suitable_for_procedural_analysis": true
+  },
+  "derivatives": [],
+  "third_party_rights_notes": "CC BY-SA 3.0 declared by Slashme. Transcode .ogv -> .webm locally for Files API reliability.",
+  "git_distribution_policy": "Do not commit source or derived media files until distribution review completes."
+}

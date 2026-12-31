@@ -37,6 +37,147 @@
       "title": "ActionDependency",
       "type": "object"
     },
+    "AssemblyMetadata": {
+      "additionalProperties": false,
+      "properties": {
+        "detected_gap_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Detected Gap Count",
+          "type": "integer"
+        },
+        "merged_duplicate_action_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Merged Duplicate Action Count",
+          "type": "integer"
+        },
+        "merged_duplicate_evidence_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Merged Duplicate Evidence Count",
+          "type": "integer"
+        },
+        "mode": {
+          "enum": [
+            "single_clip",
+            "full_video",
+            "segmented_multi_window",
+            "multi_video_assembled"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "overlap_seconds": {
+          "minimum": 0.0,
+          "title": "Overlap Seconds",
+          "type": "number"
+        },
+        "quarantined_evidence_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Quarantined Evidence Count",
+          "type": "integer"
+        },
+        "segment_manifest_refs": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Segment Manifest Refs",
+          "type": "array"
+        },
+        "window_count": {
+          "minimum": 1,
+          "title": "Window Count",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "mode",
+        "window_count",
+        "overlap_seconds"
+      ],
+      "title": "AssemblyMetadata",
+      "type": "object"
+    },
+    "AtomicClaim": {
+      "additionalProperties": false,
+      "description": "Single verifiable assertion with its own evidence links and epistemic classification.",
+      "properties": {
+        "claim_id": {
+          "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
+          "title": "Claim Id",
+          "type": "string"
+        },
+        "claim_type": {
+          "enum": [
+            "action_step",
+            "tool_or_material",
+            "rationale",
+            "causal_explanation",
+            "terminology",
+            "safety",
+            "condition",
+            "cultural_context"
+          ],
+          "title": "Claim Type",
+          "type": "string"
+        },
+        "epistemic_status": {
+          "enum": [
+            "observed_action",
+            "spoken_instruction",
+            "model_inference",
+            "independently_verified_fact"
+          ],
+          "title": "Epistemic Status",
+          "type": "string"
+        },
+        "evidence_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "statement": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "uncertainty_note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Uncertainty Note"
+        },
+        "verification_source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Verification Source"
+        }
+      },
+      "required": [
+        "claim_id",
+        "claim_type",
+        "statement",
+        "epistemic_status"
+      ],
+      "title": "AtomicClaim",
+      "type": "object"
+    },
     "Condition": {
       "additionalProperties": false,
       "properties": {
@@ -79,6 +220,87 @@
         "description"
       ],
       "title": "Condition",
+      "type": "object"
+    },
+    "ConflictingObservation": {
+      "additionalProperties": false,
+      "description": "Preserves disagreements across overlapping windows or runs without silent discarding.",
+      "properties": {
+        "conflict_id": {
+          "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
+          "title": "Conflict Id",
+          "type": "string"
+        },
+        "evidence_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "observation_a": {
+          "minLength": 1,
+          "title": "Observation A",
+          "type": "string"
+        },
+        "observation_b": {
+          "minLength": 1,
+          "title": "Observation B",
+          "type": "string"
+        },
+        "related_node_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Related Node Ids",
+          "type": "array"
+        },
+        "resolution_note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resolution Note"
+        },
+        "resolution_status": {
+          "default": "unresolved",
+          "enum": [
+            "unresolved",
+            "resolved_by_human_expert"
+          ],
+          "title": "Resolution Status",
+          "type": "string"
+        },
+        "topic": {
+          "minLength": 1,
+          "title": "Topic",
+          "type": "string"
+        },
+        "window_a_id": {
+          "minLength": 1,
+          "title": "Window A Id",
+          "type": "string"
+        },
+        "window_b_id": {
+          "minLength": 1,
+          "title": "Window B Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "conflict_id",
+        "topic",
+        "window_a_id",
+        "window_b_id",
+        "observation_a",
+        "observation_b"
+      ],
+      "title": "ConflictingObservation",
       "type": "object"
     },
     "DecisionBranch": {
@@ -350,6 +572,17 @@
           "title": "Evidence Id",
           "type": "string"
         },
+        "excerpt_type": {
+          "default": "none",
+          "description": "Distinguishes verbatim spoken quotations from reconstructed summaries.",
+          "enum": [
+            "verbatim_quotation",
+            "reconstructed_summary",
+            "none"
+          ],
+          "title": "Excerpt Type",
+          "type": "string"
+        },
         "media_id": {
           "title": "Media Id",
           "type": "string"
@@ -375,6 +608,19 @@
           "default": null,
           "description": "Verbatim source-language spoken excerpt if clearly audible; never fabricated.",
           "title": "Source Excerpt"
+        },
+        "speaker_label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional speaker role/index for multi-speaker footage (e.g. 'instructor').",
+          "title": "Speaker Label"
         },
         "start_ms": {
           "minimum": 0,
@@ -573,7 +819,7 @@
       "description": "Side-by-side source-language text and target-language translations.",
       "properties": {
         "source_language": {
-          "description": "Original BCP-47 language tag (e.g. 'pt-BR').",
+          "description": "Original BCP-47 language tag (e.g. 'pt-BR' or 'und').",
           "minLength": 2,
           "title": "Source Language",
           "type": "string"
@@ -605,6 +851,13 @@
           "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
           "title": "Action Id",
           "type": "string"
+        },
+        "claims": {
+          "items": {
+            "$ref": "#/$defs/AtomicClaim"
+          },
+          "title": "Claims",
+          "type": "array"
         },
         "common_errors": {
           "items": {
@@ -658,6 +911,13 @@
           "minimum": 1,
           "title": "Order",
           "type": "integer"
+        },
+        "recovery_transitions": {
+          "items": {
+            "$ref": "#/$defs/RecoveryTransition"
+          },
+          "title": "Recovery Transitions",
+          "type": "array"
         },
         "stage_id": {
           "title": "Stage Id",
@@ -740,6 +1000,199 @@
         "action_ids"
       ],
       "title": "ProceduralStage",
+      "type": "object"
+    },
+    "QuarantinedEvidenceRecord": {
+      "additionalProperties": false,
+      "description": "Raw evidence item excluded from the valid graph due to invalid/out-of-bounds timestamps.",
+      "properties": {
+        "end_raw": {
+          "title": "End Raw",
+          "type": "string"
+        },
+        "raw_evidence_id": {
+          "minLength": 1,
+          "title": "Raw Evidence Id",
+          "type": "string"
+        },
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "source_excerpt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Excerpt"
+        },
+        "start_raw": {
+          "title": "Start Raw",
+          "type": "string"
+        },
+        "visual_observation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Visual Observation"
+        },
+        "window_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Window Id"
+        }
+      },
+      "required": [
+        "raw_evidence_id",
+        "start_raw",
+        "end_raw",
+        "reason"
+      ],
+      "title": "QuarantinedEvidenceRecord",
+      "type": "object"
+    },
+    "RecoveryTransition": {
+      "additionalProperties": false,
+      "description": "Non-linear retry/fallback edge separate from the acyclic forward dependency DAG.",
+      "properties": {
+        "epistemic_status": {
+          "default": "model_inference",
+          "enum": [
+            "observed_action",
+            "spoken_instruction",
+            "model_inference",
+            "independently_verified_fact"
+          ],
+          "title": "Epistemic Status",
+          "type": "string"
+        },
+        "evidence_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "max_recommended_retries": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Recommended Retries"
+        },
+        "target_action_id": {
+          "title": "Target Action Id",
+          "type": "string"
+        },
+        "transition_id": {
+          "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
+          "title": "Transition Id",
+          "type": "string"
+        },
+        "transition_type": {
+          "default": "retry_current",
+          "enum": [
+            "retry_current",
+            "return_to_earlier_step",
+            "branch_alternative"
+          ],
+          "title": "Transition Type",
+          "type": "string"
+        },
+        "trigger_condition": {
+          "$ref": "#/$defs/LocalizedText"
+        }
+      },
+      "required": [
+        "transition_id",
+        "trigger_condition",
+        "target_action_id"
+      ],
+      "title": "RecoveryTransition",
+      "type": "object"
+    },
+    "SafetyNote": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "epistemic_status": {
+          "default": "model_inference",
+          "enum": [
+            "observed_action",
+            "spoken_instruction",
+            "model_inference",
+            "independently_verified_fact"
+          ],
+          "title": "Epistemic Status",
+          "type": "string"
+        },
+        "evidence_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "safety_id": {
+          "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
+          "title": "Safety Id",
+          "type": "string"
+        },
+        "severity": {
+          "default": "caution",
+          "enum": [
+            "caution",
+            "warning",
+            "critical"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "verification_source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Verification Source"
+        }
+      },
+      "required": [
+        "safety_id",
+        "description"
+      ],
+      "title": "SafetyNote",
       "type": "object"
     },
     "SourceMediaRecord": {
@@ -899,6 +1352,13 @@
           "title": "Domain Tags",
           "type": "array"
         },
+        "material_claims": {
+          "items": {
+            "$ref": "#/$defs/AtomicClaim"
+          },
+          "title": "Material Claims",
+          "type": "array"
+        },
         "objectives": {
           "items": {
             "$ref": "#/$defs/LocalizedText"
@@ -919,6 +1379,13 @@
             "$ref": "#/$defs/LocalizedText"
           },
           "title": "Required Materials",
+          "type": "array"
+        },
+        "safety_considerations": {
+          "items": {
+            "$ref": "#/$defs/SafetyNote"
+          },
+          "title": "Safety Considerations",
           "type": "array"
         },
         "title": {
@@ -1066,6 +1533,8 @@
             "unspoken_tacit_step",
             "sampling_limitation",
             "missing_prerequisite",
+            "missing_intermediate_step",
+            "cultural_context_unknown",
             "other"
           ],
           "title": "Category",
@@ -1135,7 +1604,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "Canonical versioned procedural knowledge package.",
+  "description": "Canonical versioned procedural knowledge package (v1.1.0, compatible with v1.0.0).",
   "properties": {
     "actions": {
       "items": {
@@ -1145,12 +1614,30 @@
       "title": "Actions",
       "type": "array"
     },
+    "assembly_metadata": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AssemblyMetadata"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "available_languages": {
       "items": {
         "type": "string"
       },
       "minItems": 1,
       "title": "Available Languages",
+      "type": "array"
+    },
+    "conflicts": {
+      "items": {
+        "$ref": "#/$defs/ConflictingObservation"
+      },
+      "title": "Conflicts",
       "type": "array"
     },
     "created_at": {
@@ -1180,14 +1667,24 @@
       "title": "Package Id",
       "type": "string"
     },
+    "quarantined_evidence": {
+      "items": {
+        "$ref": "#/$defs/QuarantinedEvidenceRecord"
+      },
+      "title": "Quarantined Evidence",
+      "type": "array"
+    },
     "revision": {
       "minimum": 1,
       "title": "Revision",
       "type": "integer"
     },
     "schema_version": {
-      "const": "1.0.0",
-      "default": "1.0.0",
+      "default": "1.1.0",
+      "enum": [
+        "1.0.0",
+        "1.1.0"
+      ],
       "title": "Schema Version",
       "type": "string"
     },

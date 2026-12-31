@@ -1,0 +1,66 @@
+{
+  "schema_version": "1.0.0",
+  "asset_id": "hexagonal_origami_box_part_1",
+  "act_assignment": "Act III — Across experience levels (part 1 of 2: box body)",
+  "status": "acquired_and_inspected",
+  "title": "File:Hexagonal_origami_box_part_1.ogv",
+  "source_page_url": "https://commons.wikimedia.org/wiki/File:Hexagonal_origami_box_part_1.ogv",
+  "download_url": "https://upload.wikimedia.org/wikipedia/commons/2/2b/Hexagonal_origami_box_part_1.ogv",
+  "creator": "Slashme",
+  "attribution_required": "Slashme (Wikimedia Commons), CC BY-SA 3.0",
+  "license_id": "CC-BY-SA-3.0",
+  "license_url": "https://creativecommons.org/licenses/by-sa/3.0",
+  "upload_timestamp_utc": "2014-07-06T21:05:30Z",
+  "original_date": "2014-07-06 23:00:55",
+  "declared_description": "How to fold an origami box, part 1: fold 1/8 away, then fold the remainder into 6ths...",
+  "mime_type": "application/ogg",
+  "size_bytes": 187635276,
+  "duration_seconds": 715.4,
+  "width": 1920,
+  "height": 1080,
+  "sha1_upstream": "df660b8d10a090a2576ce85d4e5722f6aee58f21",
+  "sha1_local_verified": true,
+  "sha256_local": "f910b20f671d67570bf9a6225e5cca91e0d43f826513e9f6dbdbb066fbf8a2be",
+  "local_relative_path": "media/raw/hexagonal_origami_box_part_1.ogv",
+  "ffprobe_summary": {
+    "format_name": "ogg",
+    "duration": "715.400000",
+    "size": "187635276",
+    "bit_rate": "2098241",
+    "streams": [
+      { "index": 0, "codec_type": "video", "codec_name": "theora", "width": 1920, "height": 1080, "r_frame_rate": "25/1" },
+      { "index": 1, "codec_type": "audio", "codec_name": "vorbis", "sample_rate": "44100", "channels": 2 }
+    ]
+  },
+  "inspection_findings": {
+    "inspected_at_utc": "2026-12-31T21:42:00Z",
+    "inspection_method": "Direct inline visual/audio inspection of inspect_030_085.webm (30000–85000 ms of source) + ffprobe + safe pillarbox cropdetect (no crop needed, full 16:9). FFmpeg emitted Theora non-keyframe warnings; transcode to VP9/Opus .webm for reliable Gemini Files API upload.",
+    "audio_present": true,
+    "spoken_language_observed": "en (clear English narration)",
+    "audio_clarity_notes": "Calm, clear single-speaker English instructional narration with explicit rationales (e.g., folding both directions before tearing, pinch-marking corners without full crease).",
+    "visual_clarity_notes": "Full 1920x1080 16:9 shot against dark tabletop. However, demonstrator uses glossy patterned printed magazine paper rather than plain solid/two-tone origami paper, making subtle crease lines harder to see visually.",
+    "observed_techniques": [
+      "Reversing crease both ways to tear sheet cleanly in half",
+      "Pinch-marking 1/2 and 1/4 positions along edge (without full crease) to locate 1/8 division"
+    ],
+    "observed_tools_and_materials": [
+      "printed magazine sheet (glossy patterned paper)",
+      "flat dark table surface"
+    ],
+    "timeline_segments": [
+      { "start_ms": 30000, "end_ms": 47000, "summary": "Folds sheet both directions along crease and tears cleanly in half." },
+      { "start_ms": 53000, "end_ms": 67000, "summary": "Explains wanting one extra side for the hexagonal box; folds in half and pinch-marks corners without creasing." },
+      { "start_ms": 67000, "end_ms": 85000, "summary": "Folds quarter mark to locate 1/4 edge position toward building the 1/8 tab." }
+    ],
+    "occlusion_and_sampling_risks": [
+      "Busy patterned magazine paper reduces visual contrast of creases and fold lines.",
+      "Demonstrator lifts sheet off the dark table near hands, temporarily obscuring folded edges and corner alignments.",
+      "Container quirk: FFmpeg warns 'Broken file, keyframe not correctly marked' on source .ogv; local VP9/Opus transcoding resolves playback/seeking."
+    ],
+    "third_party_rights_observations": "CC BY-SA 3.0 declared by Slashme. Note magazine pages contain incidental printed photography; do not reuse close-up magazine artwork independently.",
+    "suitable_for_procedural_analysis": true
+  },
+  "derivatives": [],
+  "third_party_rights_notes": "CC BY-SA 3.0 declared by Slashme. Transcode .ogv -> .webm locally for Files API reliability.",
+  "git_distribution_policy": "Do not commit source or derived media files until distribution review completes."
+}

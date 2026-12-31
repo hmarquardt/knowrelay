@@ -1,0 +1,67 @@
+{
+  "schema_version": "1.0.0",
+  "asset_id": "pottery_02",
+  "act_assignment": "Act I — Across generations (Ghana traditional pottery)",
+  "status": "acquired_and_inspected",
+  "title": "File:Pottery_02.webm",
+  "source_page_url": "https://commons.wikimedia.org/wiki/File:Pottery_02.webm",
+  "download_url": "https://upload.wikimedia.org/wikipedia/commons/b/b9/Pottery_02.webm",
+  "creator": "daSupremo",
+  "attribution_required": "daSupremo (Wikimedia Commons), CC BY-SA 4.0",
+  "license_id": "CC-BY-SA-4.0",
+  "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+  "upload_timestamp_utc": "2024-04-23T23:23:54Z",
+  "original_date": "2024-04-20",
+  "declared_description": "An old woman making pots using clay in the Northern Region of Ghana",
+  "mime_type": "video/webm",
+  "size_bytes": 235299872,
+  "duration_seconds": 511.207,
+  "width": 1920,
+  "height": 1080,
+  "sha1_upstream": "4fe81fefd28b2d87ca718d1d2afc9887c92e2ac3",
+  "sha1_local_verified": true,
+  "sha256_local": "2efa720db881363473fba8b4a93cfcc964cba4507937a1083cdbfa3cd57db72d",
+  "local_relative_path": "media/raw/pottery_02.webm",
+  "ffprobe_summary": {
+    "format_name": "matroska,webm",
+    "duration": "511.207000",
+    "size": "235299872",
+    "bit_rate": "3682263",
+    "streams": [
+      { "index": 0, "codec_type": "video", "codec_name": "vp9", "width": 1920, "height": 1080, "r_frame_rate": "30/1" },
+      { "index": 1, "codec_type": "audio", "codec_name": "opus", "sample_rate": "48000", "channels": 2 }
+    ]
+  },
+  "inspection_findings": {
+    "inspected_at_utc": "2026-12-31T21:42:00Z",
+    "inspection_method": "Direct inline visual/audio inspection of inspect_120_175.webm (120000–175000 ms of source) + ffprobe + safe pillarbox cropdetect (no crop needed, full 16:9).",
+    "audio_present": true,
+    "spoken_language_observed": "und (local Northern Ghana language — unverified; do not guess without native speaker review)",
+    "audio_clarity_notes": "Live conversation between potter and off-camera observer(s) plus clay scraping sounds and background voices. Exact language and spoken content unverified without native speaker review.",
+    "visual_clarity_notes": "Full 1920x1080 16:9 VP9 overhead/high-angle shot with clear daylight, stable framing of potter's hands, clay vessel, water bowl, and scraping tools.",
+    "observed_techniques": [
+      "Hand-building and thinning/smoothing clay vessel interior wall with flat curved scraping rib while rotating vessel steadily"
+    ],
+    "observed_tools_and_materials": [
+      "wet clay block/supply on plastic sheet",
+      "partially formed clay pot resting on flat base",
+      "bowl of water/slip",
+      "bowl/pan containing assorted flat curved scraping ribs/tools"
+    ],
+    "timeline_segments": [
+      { "start_ms": 120000, "end_ms": 135000, "summary": "Potter holds partially formed vessel between legs, pauses briefly while conversing off-camera, selects/prepares flat scraping tool." },
+      { "start_ms": 135000, "end_ms": 141000, "summary": "Potter reaches into metal tray/bowl of assorted scraping ribs/tools to swap or choose a tool." },
+      { "start_ms": 141000, "end_ms": 175000, "summary": "Potter scrapes and smooths the interior wall of the clay pot using curved rib while supporting the exterior and rotating the pot continuously." }
+    ],
+    "occlusion_and_sampling_risks": [
+      "Interior wall curvature and thumb/finger pressure cannot be measured directly from overhead RGB frames.",
+      "Exact clay composition, moisture ratio, and traditional firing/lineage practices are not observable in this window.",
+      "Spoken dialogue is in an unverified Northern Ghana language; automated transcription/translation would risk fabrication without a native speaker."
+    ],
+    "third_party_rights_observations": "Cultural heritage craft demonstration in Northern Region, Ghana. Preserve creator attribution (daSupremo, CC BY-SA 4.0) and cultural dignity; do not fabricate speech, voice-clone, or claim tacit cultural knowledge is recovered from video alone.",
+    "suitable_for_procedural_analysis": true
+  },
+  "derivatives": [],
+  "third_party_rights_notes": "CC BY-SA 4.0 declared by daSupremo. Multiple off-camera voices audible. Preserve cultural context; do not invent explanations.",
+  "git_distribution_policy": "Do not commit source or derived media files until distribution review completes."
+}

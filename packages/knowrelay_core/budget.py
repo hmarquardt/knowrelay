@@ -260,7 +260,7 @@ class BudgetGuard:
         if self.authorized_ceiling_usd <= 0.0:
             raise AuthorizationRequiredError(
                 "Paid inference blocked: authorized_ceiling_usd is <= 0.00. "
-                "Obtain explicit owner budget authorization (recommended Phase 0 ceiling: $2.00)."
+                "Obtain explicit owner budget authorization."
             )
         if self.ledger.request_count + 1 > self.max_requests:
             raise BudgetExceededError(
@@ -275,3 +275,49 @@ class BudgetGuard:
                 f"(current spend: ${self.ledger.cumulative_spend_usd:.4f}, "
                 f"estimated request: ${estimated_cost_usd:.4f})."
             )
+
+
+def summarize_project_ledgers(
+    phase0_ledger_path: Path,
+    phase1_ledger_path: Path,
+) -> dict[str, object]:
+    """Read-only combined summary preserving separate Phase 0 and Phase 1 ledgers."""
+    p0 = BudgetLedger(phase0_ledger_path)
+    p1 = BudgetLedger(phase1_ledger_path)
+
+    def _active_sum(ledger: BudgetLedger) -> float:
+        total = 0.0
+        for e in ledger.entries:
+            total += compute_active_rate_cost_usd(
+                str(e.get("model_id", "gemini-3.8-flash")),
+                int(e.get("input_tokens", 0) or 0),
+                int(e.get("output_tokens", 0) or 0),
+                int(e.get("thinking_tokens", 0) or 0),
+            )
+        return round(total, 6)
+
+    p0_active = _active_sum(p0)
+    p1_active = _active_sum(p1)
+    return {
+        "phase0": {
+            "ledger_path": str(phase0_ledger_path),
+            "requests": p0.request_count,
+            "conservative_spend_usd": p0.cumulative_spend_usd,
+            "active_rate_spend_usd": p0_active,
+        },
+        "phase1": {
+            "ledger_path": str(phase1_ledger_path),
+            "requests": p1.request_count,
+            "conservative_spend_usd": p1.cumulative_spend_usd,
+            "active_rate_spend_usd": p1_active,
+        },
+        "project_total": {
+            "requests": p0.request_count + p1.request_count,
+            "conservative_spend_usd": round(p0.cumulative_spend_usd + p1.cumulative_spend_usd, 6),
+            "active_rate_spend_usd": round(p0_active + p1_active, 6),
+            "billing_note": (
+                "Token counts confirmed via Gemini API usage_metadata. "
+                "Actual billed USD must be confirmed in Google AI Studio / Cloud Billing console."
+            ),
+        },
+    }

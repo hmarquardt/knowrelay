@@ -1,0 +1,61 @@
+{
+  "schema_version": "1.0.0",
+  "reference_id": "frozen_observational_reference_origami_p1_p2",
+  "asset_id": "hexagonal_origami_box",
+  "frozen_at_utc": "2026-12-31T21:42:30Z",
+  "reference_type": "preliminary_observational_reference",
+  "independently_validated_ground_truth": false,
+  "exclude_from_extraction_prompt": true,
+  "provenance_note": "Frozen from direct non-expert inline inspection of inspect_030_085.webm (Part 1 30–85s) and inspect_000_055.webm (Part 2 0–55s) prior to ANY Gemini extraction call on Origami.",
+  "observed_events": [
+    {
+      "event_id": "orig_p1_01_crease_and_tear",
+      "media_id": "hexagonal_origami_box_part_1",
+      "start_ms": 30000,
+      "end_ms": 48000,
+      "description": "Demonstrator folds sheet both directions along crease and tears the paper cleanly in half.",
+      "match_keywords": ["tear", "half", "both directions", "other direction", "crease", "rip"]
+    },
+    {
+      "event_id": "orig_p1_02_mark_half_for_eighth",
+      "media_id": "hexagonal_origami_box_part_1",
+      "start_ms": 53000,
+      "end_ms": 68000,
+      "description": "Explains wanting one extra side (1/8 strip), folds sheet in half and pinch-marks corners without creasing full line.",
+      "match_keywords": ["eighth", "1/8", "half", "mark", "corner", "pinch", "extra side"]
+    },
+    {
+      "event_id": "orig_p1_03_mark_quarter",
+      "media_id": "hexagonal_origami_box_part_1",
+      "start_ms": 68000,
+      "end_ms": 85000,
+      "description": "Folds sheet to locate quarter mark and pinch-marks edge to guide the 1/8 fold.",
+      "match_keywords": ["quarter", "1/4", "mark", "edge", "pinch", "guide"]
+    },
+    {
+      "event_id": "orig_p2_01_lid_intro_and_gauge",
+      "media_id": "hexagonal_origami_box_part_2",
+      "start_ms": 0,
+      "end_ms": 22000,
+      "description": "Introduces Part 2 (lid) and compares tab fold to finished Part 1 hexagonal box side width.",
+      "match_keywords": ["lid", "part 2", "side", "smaller", "first part", "box", "tab"]
+    },
+    {
+      "event_id": "orig_p2_02_fold_and_check_tab",
+      "media_id": "hexagonal_origami_box_part_2",
+      "start_ms": 22000,
+      "end_ms": 44000,
+      "description": "Folds tab width matching one side of the box and checks neatness of fold.",
+      "match_keywords": ["tab", "neatly", "check", "fold", "side"]
+    },
+    {
+      "event_id": "orig_p2_03_start_thirds",
+      "media_id": "hexagonal_origami_box_part_2",
+      "start_ms": 44000,
+      "end_ms": 55000,
+      "description": "Begins folding remaining paper into thirds to create the six hexagonal sides.",
+      "match_keywords": ["thirds", "six sides", "six", "remaining", "fold"]
+    }
+  ],
+  "observed_terms": ["crease", "quarter", "eighth", "lid", "tab", "thirds"]
+}

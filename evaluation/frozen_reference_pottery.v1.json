@@ -1,0 +1,38 @@
+{
+  "schema_version": "1.0.0",
+  "reference_id": "frozen_observational_reference_pottery_120s_175s",
+  "asset_id": "pottery_02",
+  "frozen_at_utc": "2026-12-31T21:42:30Z",
+  "reference_type": "preliminary_observational_reference",
+  "independently_validated_ground_truth": false,
+  "exclude_from_extraction_prompt": true,
+  "source_window_ms": { "start_ms": 120000, "end_ms": 175000 },
+  "provenance_note": "Frozen from direct non-expert inline inspection of inspect_120_175.webm prior to ANY Gemini extraction call on pottery_02.webm. Spoken language is unverified Northern Ghana local speech; no verbal ground truth assumed.",
+  "observed_events": [
+    {
+      "event_id": "pot_01_vessel_and_pause",
+      "media_id": "pottery_02",
+      "start_ms": 120000,
+      "end_ms": 134000,
+      "description": "Potter sits with partially formed clay vessel on flat surface between her legs, holding a flat tool while conversing off-camera.",
+      "match_keywords": ["vessel", "pot", "clay", "base", "seated", "legs", "conversation", "talk", "speak"]
+    },
+    {
+      "event_id": "pot_02_select_tool",
+      "media_id": "pottery_02",
+      "start_ms": 134000,
+      "end_ms": 141000,
+      "description": "Potter reaches into metal tray/bowl holding assorted curved flat scraping ribs/tools to select a tool.",
+      "match_keywords": ["bowl", "tray", "pan", "select", "pick", "reach", "tool", "rib", "scraper"]
+    },
+    {
+      "event_id": "pot_03_scrape_and_rotate",
+      "media_id": "pottery_02",
+      "start_ms": 141000,
+      "end_ms": 175000,
+      "description": "Potter scrapes and smooths interior wall of the clay pot using curved tool while supporting outside wall and rotating vessel steadily.",
+      "match_keywords": ["scrape", "smooth", "interior", "inside", "wall", "rotate", "turn", "rib", "thin"]
+    }
+  ],
+  "observed_terms": ["clay", "pot", "rib", "scraper", "smooth"]
+}

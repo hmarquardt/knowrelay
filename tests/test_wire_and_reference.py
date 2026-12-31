@@ -59,17 +59,18 @@ def test_wire_compiler_maps_offsets_and_repairs_dangling_refs() -> None:
         english_technical="Bind with grafting tape while aligning bark/cambium layers.",
     )
     draft = ExtractedDraftPackage(
+        source_language="pt-BR",
         task=ExtractedTaskOverview(
             title=txt,
             description=txt,
-            objectives=[txt],
+            objectives=["Enrolar com fitilho e alinhar cascas."],
         ),
         stages=[
             ExtractedStage(
                 stage_id="Stage 01 Wrap",
                 order=1,
                 title=txt,
-                summary=txt,
+                summary="Enrolar com fitilho.",
                 action_ids=["act_wrap"],
             )
         ],
@@ -97,10 +98,11 @@ def test_wire_compiler_maps_offsets_and_repairs_dangling_refs() -> None:
         evidence=[
             ExtractedEvidence(
                 evidence_id="ev_wrap",
-                start_ms=17000,
-                end_ms=26000,
+                start_time="00:17",
+                end_time="00:26",
                 modality="audiovisual",
                 epistemic_status="spoken_instruction",
+                excerpt_type="verbatim_quotation",
                 source_excerpt="As cascas devem coincidir para haver transferência de seiva.",
                 visual_observation="Instructor wraps stem with transparent fitilho.",
                 english_gloss="Bark layers must align for sap transfer.",
@@ -136,9 +138,10 @@ def test_wire_compiler_maps_offsets_and_repairs_dangling_refs() -> None:
         prov,
         package_id="test-offset-compile",
         clip_offset_ms=187000,
+        clip_duration_ms=49015,
         derivative_clip_id="representative_clip_01",
     )
-    # Offset mapped cleanly from clip-relative (17s–26s) to original (204s–213s).
+    # Offset mapped cleanly from clip-relative (00:17–00:26) to original (204s–213s).
     assert pkg.evidence[0].start_ms == 204000
     assert pkg.evidence[0].end_ms == 213000
     assert pkg.evidence[0].derivative_clip_id == "representative_clip_01"

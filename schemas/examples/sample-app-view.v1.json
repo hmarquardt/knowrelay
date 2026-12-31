@@ -1,0 +1,500 @@
+{
+  "contract_version": "1.0.0",
+  "package_id": "synthetic-example-v1-1",
+  "schema_version": "1.1.0",
+  "title": {
+    "source_language": "pt-BR",
+    "source_text": "Enxertia por garfagem — inglês simples",
+    "translations": {
+      "en": {
+        "language": "en",
+        "literal_translation": "Grafting by scion — simple English",
+        "technical_meaning": "Whip/splice grafting (inglês simples)",
+        "visual_context_notes": "Synthetic test note.",
+        "ambiguities": [
+          "'inglês simples' is a standard Brazilian grafting term."
+        ],
+        "provenance": {
+          "generator_type": "human",
+          "model_id": null,
+          "prompt_version": null,
+          "created_at": "2026-12-31T20:00:00Z",
+          "review_status": "preliminary_self_review",
+          "reviewer_note": "Synthetic unit-test fixture; not a Gemini API extraction."
+        }
+      }
+    }
+  },
+  "description": {
+    "source_language": "pt-BR",
+    "source_text": "Demonstração sintética de esquema.",
+    "translations": {
+      "en": {
+        "language": "en",
+        "literal_translation": "Synthetic schema demonstration.",
+        "technical_meaning": "Unit-test fixture only; not extracted by a model.",
+        "visual_context_notes": null,
+        "ambiguities": [],
+        "provenance": {
+          "generator_type": "human",
+          "model_id": null,
+          "prompt_version": null,
+          "created_at": "2026-12-31T20:00:00Z",
+          "review_status": "preliminary_self_review",
+          "reviewer_note": "Synthetic unit-test fixture; not a Gemini API extraction."
+        }
+      }
+    }
+  },
+  "source_media": [
+    {
+      "media_id": "enxertia_01",
+      "title": "Enxertia por garfagem (synthetic test reference)",
+      "creator": "Nevinho",
+      "attribution_text": "Nevinho, Wikimedia Commons, CC BY-SA 3.0",
+      "source_url": "https://commons.wikimedia.org/wiki/File:Enxertia_por_garfagem.webm",
+      "download_url": "https://upload.wikimedia.org/wikipedia/commons/f/fa/Enxertia_por_garfagem.webm",
+      "sha256": "56d08197027baf52db0513633a587ca57260d0f4573f9bf1c06352b823c87f30",
+      "sha1_upstream": "763f9391afe66e50dfa4bde62adc56fa4e0490c4",
+      "license_id": "CC-BY-SA-3.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/3.0",
+      "media_format": "video/webm",
+      "duration_seconds": 248.815,
+      "width": 960,
+      "height": 540,
+      "audio_present": true,
+      "audio_languages_observed": [
+        "pt-BR"
+      ],
+      "provenance_notes": "Synthetic fixture referencing verified media metadata.",
+      "third_party_rights_notes": "No additional third-party rights clearance verified beyond source declaration."
+    }
+  ],
+  "languages": [
+    {
+      "code": "pt-BR",
+      "is_source": true,
+      "display_label": "Português (Brasil)"
+    },
+    {
+      "code": "en",
+      "is_source": false,
+      "display_label": "English"
+    }
+  ],
+  "safety_considerations": [],
+  "procedure_outline": [
+    {
+      "stage_id": "stage_ingles_simples",
+      "stage_order": 1,
+      "stage_title": {
+        "source_language": "pt-BR",
+        "source_text": "Inglês simples",
+        "translations": {
+          "en": {
+            "language": "en",
+            "literal_translation": "Simple English",
+            "technical_meaning": "Splice/whip graft",
+            "visual_context_notes": null,
+            "ambiguities": [],
+            "provenance": {
+              "generator_type": "human",
+              "model_id": null,
+              "prompt_version": null,
+              "created_at": "2026-12-31T20:00:00Z",
+              "review_status": "preliminary_self_review",
+              "reviewer_note": "Synthetic unit-test fixture; not a Gemini API extraction."
+            }
+          }
+        }
+      },
+      "action_id": "act_align_bark",
+      "action_order": 1,
+      "action_title": {
+        "source_language": "pt-BR",
+        "source_text": "Alinhar cascas e amarrar com fitilho",
+        "translations": {
+          "en": {
+            "language": "en",
+            "literal_translation": "Match barks and tie with ribbon",
+            "technical_meaning": "Align cambium/bark layers and bind with grafting tape",
+            "visual_context_notes": null,
+            "ambiguities": [],
+            "provenance": {
+              "generator_type": "human",
+              "model_id": null,
+              "prompt_version": null,
+              "created_at": "2026-12-31T20:00:00Z",
+              "review_status": "preliminary_self_review",
+              "reviewer_note": "Synthetic unit-test fixture; not a Gemini API extraction."
+            }
+          }
+        }
+      },
+      "instruction": {
+        "source_language": "pt-BR",
+        "source_text": "As cascas devem coincidir para haver transferência de seiva.",
+        "translations": {
+          "en": {
+            "language": "en",
+            "literal_translation": "The barks must coincide for sap transfer.",
+            "technical_meaning": "Align bark/cambium on at least one side so vascular flow can resume.",
+            "visual_context_notes": null,
+            "ambiguities": [],
+            "provenance": {
+              "generator_type": "human",
+              "model_id": null,
+              "prompt_version": null,
+              "created_at": "2026-12-31T20:00:00Z",
+              "review_status": "preliminary_self_review",
+              "reviewer_note": "Synthetic unit-test fixture; not a Gemini API extraction."
+            }
+          }
+        }
+      },
+      "epistemic_status": "spoken_instruction",
+      "claims": [
+        {
+          "claim_id": "clm_example_observed",
+          "claim_type": "action_step",
+          "statement": {
+            "source_language": "pt-BR",
+            "source_text": "Enrolar fita plástica sobre a junção.",
+            "translations": {
+              "en": {
+                "language": "en",
+                "literal_translation": "Wrap plastic tape over the junction.",
+                "technical_meaning": "Bind the joint with grafting tape.",
+                "visual_context_notes": null,
+                "ambiguities": [],
+                "provenance": {
+                  "generator_type": "human",
+                  "model_id": null,
+                  "prompt_version": null,
+                  "created_at": "2026-12-31T21:30:00Z",
+                  "review_status": "preliminary_self_review",
+                  "reviewer_note": "Synthetic deterministic example fixture for Phase 2 UI/Worker integration."
+                }
+              }
+            }
+          },
+          "epistemic_status": "observed_action",
+          "evidence_ids": [
+            "ev_wrap_01"
+          ],
+          "verification_source": null,
+          "uncertainty_note": null
+        },
+        {
+          "claim_id": "clm_example_inferred",
+          "claim_type": "causal_explanation",
+          "statement": {
+            "source_language": "pt-BR",
+            "source_text": "Pode reduzir entrada de patógenos.",
+            "translations": {
+              "en": {
+                "language": "en",
+                "literal_translation": "May reduce pathogen entry.",
+                "technical_meaning": "Inferred rationale: tighter seal may reduce moisture/pathogen ingress.",
+                "visual_context_notes": null,
+                "ambiguities": [],
+                "provenance": {
+                  "generator_type": "human",
+                  "model_id": null,
+                  "prompt_version": null,
+                  "created_at": "2026-12-31T21:30:00Z",
+                  "review_status": "preliminary_self_review",
+                  "reviewer_note": "Synthetic deterministic example fixture for Phase 2 UI/Worker integration."
+                }
+              }
+            }
+          },
+          "epistemic_status": "model_inference",
+          "evidence_ids": [],
+          "verification_source": null,
+          "uncertainty_note": "Example inferred rationale not directly spoken in clip."
+        }
+      ],
+      "depends_on_action_ids": [],
+      "recovery_target_action_ids": [],
+      "evidence_ids": [
+        "ev_wrap_01"
+      ],
+      "uncertainty_ids": [
+        "unc_knife_angle"
+      ],
+      "first_timestamp_ms": 204000,
+      "first_media_id": "enxertia_01"
+    },
+    {
+      "stage_id": "stage_ingles_simples",
+      "stage_order": 1,
+      "stage_title": {
+        "source_language": "pt-BR",
+        "source_text": "Inglês simples",
+        "translations": {
+          "en": {
+            "language": "en",
+            "literal_translation": "Simple English",
+            "technical_meaning": "Splice/whip graft",
+            "visual_context_notes": null,
+            "ambiguities": [],
+            "provenance": {
+              "generator_type": "human",
+              "model_id": null,
+              "prompt_version": null,
+              "created_at": "2026-12-31T20:00:00Z",
+              "review_status": "preliminary_self_review",
+              "reviewer_note": "Synthetic unit-test fixture; not a Gemini API extraction."
+            }
+          }
+        }
+      },
+      "action_id": "act_cover_bag",
+      "action_order": 2,
+      "action_title": {
+        "source_language": "pt-BR",
+        "source_text": "Cobrir com saquinho de dindin",
+        "translations": {
+          "en": {
+            "language": "en",
+            "literal_translation": "Cover with ice-pop bag",
+            "technical_meaning": "Cover graft union with a narrow plastic humidity bag",
+            "visual_context_notes": null,
+            "ambiguities": [],
+            "provenance": {
+              "generator_type": "human",
+              "model_id": null,
+              "prompt_version": null,
+              "created_at": "2026-12-31T20:00:00Z",
+              "review_status": "preliminary_self_review",
+              "reviewer_note": "Synthetic unit-test fixture; not a Gemini API extraction."
+            }
+          }
+        }
+      },
+      "instruction": {
+        "source_language": "pt-BR",
+        "source_text": "Deixar folga na ponta para a brotação.",
+        "translations": {
+          "en": {
+            "language": "en",
+            "literal_translation": "Leave slack at the tip for sprouting.",
+            "technical_meaning": "Avoid tying tightly at the apex so emerging shoots have clearance.",
+            "visual_context_notes": null,
+            "ambiguities": [],
+            "provenance": {
+              "generator_type": "human",
+              "model_id": null,
+              "prompt_version": null,
+              "created_at": "2026-12-31T20:00:00Z",
+              "review_status": "preliminary_self_review",
+              "reviewer_note": "Synthetic unit-test fixture; not a Gemini API extraction."
+            }
+          }
+        }
+      },
+      "epistemic_status": "spoken_instruction",
+      "claims": [],
+      "depends_on_action_ids": [
+        "act_align_bark"
+      ],
+      "recovery_target_action_ids": [],
+      "evidence_ids": [
+        "ev_bag_01"
+      ],
+      "uncertainty_ids": [],
+      "first_timestamp_ms": 225000,
+      "first_media_id": "enxertia_01"
+    }
+  ],
+  "media_cues": [
+    {
+      "cue_id": "cue_ev_wrap_01",
+      "media_id": "enxertia_01",
+      "start_ms": 204000,
+      "end_ms": 213000,
+      "start_label": "03:24",
+      "end_label": "03:33",
+      "label": "The bark layers must align for sap transfer.",
+      "epistemic_status": "spoken_instruction",
+      "linked_action_ids": [
+        "act_align_bark"
+      ]
+    },
+    {
+      "cue_id": "cue_ev_bag_01",
+      "media_id": "enxertia_01",
+      "start_ms": 225000,
+      "end_ms": 235000,
+      "start_label": "03:45",
+      "end_label": "03:55",
+      "label": "Leave slack at the tip so new shoots can emerge.",
+      "epistemic_status": "spoken_instruction",
+      "linked_action_ids": [
+        "act_cover_bag"
+      ]
+    }
+  ],
+  "evidence_explorer": [
+    {
+      "evidence_id": "ev_wrap_01",
+      "media_id": "enxertia_01",
+      "start_ms": 204000,
+      "end_ms": 213000,
+      "timestamp_label": "03:24–03:33",
+      "modality": "audiovisual",
+      "epistemic_status": "spoken_instruction",
+      "excerpt_type": "none",
+      "speaker_label": null,
+      "source_excerpt": "As cascas, como eu falei, devem coincidir, né? Para haver transferência de seiva.",
+      "english_gloss": "The bark layers must align for sap transfer.",
+      "visual_observation": "Instructor wraps thin transparent tape around joined stem.",
+      "verification_source": null,
+      "linked_action_ids": [
+        "act_align_bark"
+      ],
+      "linked_claim_ids": [
+        "clm_example_observed"
+      ]
+    },
+    {
+      "evidence_id": "ev_bag_01",
+      "media_id": "enxertia_01",
+      "start_ms": 225000,
+      "end_ms": 235000,
+      "timestamp_label": "03:45–03:55",
+      "modality": "audiovisual",
+      "epistemic_status": "spoken_instruction",
+      "excerpt_type": "none",
+      "speaker_label": null,
+      "source_excerpt": "Não bote muito apertado aqui não, deixa uma folga porque às vezes sai brotação aqui bem na ponta.",
+      "english_gloss": "Leave slack at the tip so new shoots can emerge.",
+      "visual_observation": "Instructor slides small clear plastic sleeve over scion.",
+      "verification_source": null,
+      "linked_action_ids": [
+        "act_cover_bag"
+      ],
+      "linked_claim_ids": []
+    }
+  ],
+  "glossary": [
+    {
+      "term_id": "term_fitilho",
+      "source_language": "pt-BR",
+      "source_term": "fitilho",
+      "literal_translation": "thin plastic ribbon",
+      "technical_equivalent": "grafting tape / budding strip",
+      "visual_context": null,
+      "evidence_ids": [
+        "ev_wrap_01"
+      ],
+      "uncertainty_note": null,
+      "review_status": "unreviewed"
+    }
+  ],
+  "uncertainties": [
+    {
+      "uncertainty_id": "unc_knife_angle",
+      "category": "sampling_limitation",
+      "question": "What exact blade angle is used for the splice cut?",
+      "why_unresolved": "Portrait video is pillarboxed inside 960x540 and cut occurs rapidly.",
+      "related_node_ids": [
+        "act_align_bark"
+      ],
+      "evidence_ids": [
+        "ev_wrap_01"
+      ],
+      "resolution_status": "unresolved",
+      "resolution_note": null
+    }
+  ],
+  "conflicts": [],
+  "quarantined_evidence": [],
+  "review_summary": {
+    "overall_status": "unreviewed",
+    "review_record": {
+      "status": "unreviewed",
+      "reviewers": [],
+      "last_reviewed_at": null,
+      "notes": "Synthetic unit-test fixture."
+    },
+    "unresolved_uncertainty_count": 1,
+    "unresolved_conflict_count": 0,
+    "quarantined_evidence_count": 0,
+    "claim_epistemic_counts": {
+      "observed_action": 1,
+      "model_inference": 1
+    }
+  },
+  "initial_coaching_state": {
+    "session_id": "session_synthetic-example-v1-1",
+    "package_id": "synthetic-example-v1-1",
+    "active_language": "pt-BR",
+    "current_action_id": "act_align_bark",
+    "mode": "guided_review",
+    "checkpoints": [
+      {
+        "checkpoint_id": "chk_act_align_bark",
+        "action_id": "act_align_bark",
+        "prompt_text": {
+          "source_language": "pt-BR",
+          "source_text": "As cascas devem coincidir para haver transferência de seiva.",
+          "translations": {
+            "en": {
+              "language": "en",
+              "literal_translation": "The barks must coincide for sap transfer.",
+              "technical_meaning": "Align bark/cambium on at least one side so vascular flow can resume.",
+              "visual_context_notes": null,
+              "ambiguities": [],
+              "provenance": {
+                "generator_type": "human",
+                "model_id": null,
+                "prompt_version": null,
+                "created_at": "2026-12-31T20:00:00Z",
+                "review_status": "preliminary_self_review",
+                "reviewer_note": "Synthetic unit-test fixture; not a Gemini API extraction."
+              }
+            }
+          }
+        },
+        "completion_cues": [],
+        "status": "pending",
+        "attempt_count": 0,
+        "learner_note": null
+      },
+      {
+        "checkpoint_id": "chk_act_cover_bag",
+        "action_id": "act_cover_bag",
+        "prompt_text": {
+          "source_language": "pt-BR",
+          "source_text": "Deixar folga na ponta para a brotação.",
+          "translations": {
+            "en": {
+              "language": "en",
+              "literal_translation": "Leave slack at the tip for sprouting.",
+              "technical_meaning": "Avoid tying tightly at the apex so emerging shoots have clearance.",
+              "visual_context_notes": null,
+              "ambiguities": [],
+              "provenance": {
+                "generator_type": "human",
+                "model_id": null,
+                "prompt_version": null,
+                "created_at": "2026-12-31T20:00:00Z",
+                "review_status": "preliminary_self_review",
+                "reviewer_note": "Synthetic unit-test fixture; not a Gemini API extraction."
+              }
+            }
+          }
+        },
+        "completion_cues": [],
+        "status": "pending",
+        "attempt_count": 0,
+        "learner_note": null
+      }
+    ],
+    "open_uncertainty_ids": [
+      "unc_knife_angle"
+    ]
+  }
+}

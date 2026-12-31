@@ -1,12 +1,16 @@
-"""Versioned Pydantic v2 schema for KnowRelay procedural knowledge packages (v1.0.0).
+"""Versioned Pydantic v2 schema for KnowRelay procedural knowledge packages (v1.1.0).
 
-Design invariants:
-- Stable node IDs (stage_id, action_id, term_id, evidence_id, uncertainty_id) are shared
-  across all presentation languages. Translations live alongside source text on each node
-  rather than duplicating the procedural graph per language.
-- Every claim distinguishes observed actions, spoken instructions, model inferences, and
-  independently verified facts.
-- Unresolved questions remain explicitly unresolved until human/expert review.
+Backwards compatible with Phase 0 v1.0.0 packages (`schema_version: Literal["1.0.0", "1.1.0"]`).
+
+Phase 1D additions:
+- Claim-level epistemic integrity (`AtomicClaim`) separating observed visual actions,
+  audible instructions, model-inferred rationale, and independently verified facts.
+- First-class `SafetyNote` records and non-linear `RecoveryTransition` retry/fallback edges
+  (keeping forward `dependencies` strictly acyclic).
+- `ConflictingObservation` records so overlapping analysis windows never silently discard
+  disagreements.
+- `QuarantinedEvidenceRecord` and `AssemblyMetadata` so invalid timestamps are quarantined
+  (never silently clamped) and multi-window/multi-video provenance is explicit.
 """
 
 from __future__ import annotations
@@ -15,7 +19,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
 
-SCHEMA_VERSION = "1.0.0"
+SCHEMA_VERSION = "1.1.0"
 
 EpistemicStatus = Literal[
     "observed_action",
@@ -33,6 +37,27 @@ ReviewStatus = Literal[
 
 EvidenceModality = Literal["visual", "audio", "audiovisual"]
 
+ExcerptType = Literal["verbatim_quotation", "reconstructed_summary", "none"]
+
+ClaimType = Literal[
+    "action_step",
+    "tool_or_material",
+    "rationale",
+    "causal_explanation",
+    "terminology",
+    "safety",
+    "condition",
+    "cultural_context",
+]
+
+SafetySeverity = Literal["caution", "warning", "critical"]
+
+TransitionType = Literal[
+    "retry_current",
+    "return_to_earlier_step",
+    "branch_alternative",
+]
+
 DependencyType = Literal[
     "prerequisite",
     "sequential",
@@ -47,6 +72,8 @@ UncertaintyCategory = Literal[
     "unspoken_tacit_step",
     "sampling_limitation",
     "missing_prerequisite",
+    "missing_intermediate_step",
+    "cultural_context_unknown",
     "other",
 ]
 
@@ -83,7 +110,7 @@ class LocalizedText(_StrictModel):
     """Side-by-side source-language text and target-language translations."""
 
     source_language: str = Field(
-        min_length=2, description="Original BCP-47 language tag (e.g. 'pt-BR')."
+        min_length=2, description="Original BCP-47 language tag (e.g. 'pt-BR' or 'und')."
     )
     source_text: str = Field(min_length=1)
     translations: dict[str, TranslationEntry] = Field(default_factory=dict)
@@ -133,6 +160,14 @@ class EvidenceReference(_StrictModel):
         default=None,
         description="Verbatim source-language spoken excerpt if clearly audible; never fabricated.",
     )
+    excerpt_type: ExcerptType = Field(
+        default="none",
+        description="Distinguishes verbatim spoken quotations from reconstructed summaries.",
+    )
+    speaker_label: str | None = Field(
+        default=None,
+        description="Optional speaker role/index for multi-speaker footage (e.g. 'instructor').",
+    )
     visual_observation: str = Field(min_length=1)
     english_gloss: str | None = None
     derivative_clip_id: str | None = None
@@ -154,6 +189,106 @@ class EvidenceReference(_StrictModel):
                 "a non-empty verification_source."
             )
         return self
+
+
+class AtomicClaim(_StrictModel):
+    """Single verifiable assertion with its own evidence links and epistemic classification."""
+
+    claim_id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{1,63}$")
+    claim_type: ClaimType
+    statement: LocalizedText
+    epistemic_status: EpistemicStatus
+    evidence_ids: list[str] = Field(default_factory=list)
+    verification_source: str | None = None
+    uncertainty_note: str | None = None
+
+    @model_validator(mode="after")
+    def validate_verification_source(self) -> AtomicClaim:
+        if (
+            self.epistemic_status == "independently_verified_fact"
+            and not (self.verification_source and self.verification_source.strip())
+        ):
+            raise ValueError(
+                f"Claim '{self.claim_id}' marked independently_verified_fact requires "
+                "a non-empty verification_source."
+            )
+        return self
+
+
+class SafetyNote(_StrictModel):
+    safety_id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{1,63}$")
+    description: LocalizedText
+    severity: SafetySeverity = "caution"
+    evidence_ids: list[str] = Field(default_factory=list)
+    epistemic_status: EpistemicStatus = "model_inference"
+    verification_source: str | None = None
+
+    @model_validator(mode="after")
+    def validate_verification_source(self) -> SafetyNote:
+        if (
+            self.epistemic_status == "independently_verified_fact"
+            and not (self.verification_source and self.verification_source.strip())
+        ):
+            raise ValueError(
+                f"SafetyNote '{self.safety_id}' marked independently_verified_fact requires "
+                "a non-empty verification_source."
+            )
+        return self
+
+
+class RecoveryTransition(_StrictModel):
+    """Non-linear retry/fallback edge separate from the acyclic forward dependency DAG."""
+
+    transition_id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{1,63}$")
+    trigger_condition: LocalizedText
+    target_action_id: str
+    transition_type: TransitionType = "retry_current"
+    max_recommended_retries: int | None = Field(default=None, ge=1)
+    evidence_ids: list[str] = Field(default_factory=list)
+    epistemic_status: EpistemicStatus = "model_inference"
+
+
+class ConflictingObservation(_StrictModel):
+    """Preserves disagreements across overlapping windows or runs without silent discarding."""
+
+    conflict_id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{1,63}$")
+    topic: str = Field(min_length=1)
+    window_a_id: str = Field(min_length=1)
+    window_b_id: str = Field(min_length=1)
+    observation_a: str = Field(min_length=1)
+    observation_b: str = Field(min_length=1)
+    related_node_ids: list[str] = Field(default_factory=list)
+    evidence_ids: list[str] = Field(default_factory=list)
+    resolution_status: Literal["unresolved", "resolved_by_human_expert"] = "unresolved"
+    resolution_note: str | None = None
+
+
+class QuarantinedEvidenceRecord(_StrictModel):
+    """Raw evidence item excluded from the valid graph due to invalid/out-of-bounds timestamps."""
+
+    raw_evidence_id: str = Field(min_length=1)
+    start_raw: str
+    end_raw: str
+    reason: str = Field(min_length=1)
+    window_id: str | None = None
+    visual_observation: str | None = None
+    source_excerpt: str | None = None
+
+
+class AssemblyMetadata(_StrictModel):
+    mode: Literal[
+        "single_clip",
+        "full_video",
+        "segmented_multi_window",
+        "multi_video_assembled",
+    ]
+    window_count: int = Field(ge=1)
+    overlap_seconds: float = Field(ge=0.0)
+    quarantined_evidence_count: int = Field(default=0, ge=0)
+    merged_duplicate_evidence_count: int = Field(default=0, ge=0)
+    merged_duplicate_action_count: int = Field(default=0, ge=0)
+    detected_gap_count: int = Field(default=0, ge=0)
+    segment_manifest_refs: list[dict[str, object]] = Field(default_factory=list)
 
 
 class Condition(_StrictModel):
@@ -209,9 +344,11 @@ class ProceduralAction(_StrictModel):
     order: int = Field(ge=1)
     title: LocalizedText
     instruction: LocalizedText
+    claims: list[AtomicClaim] = Field(default_factory=list)
     starting_conditions: list[Condition] = Field(default_factory=list)
     completion_conditions: list[Condition] = Field(default_factory=list)
     dependencies: list[ActionDependency] = Field(default_factory=list)
+    recovery_transitions: list[RecoveryTransition] = Field(default_factory=list)
     decision_points: list[DecisionPoint] = Field(default_factory=list)
     common_errors: list[ErrorRecovery] = Field(default_factory=list)
     evidence_ids: list[str] = Field(default_factory=list)
@@ -261,6 +398,8 @@ class TaskOverview(_StrictModel):
     objectives: list[LocalizedText] = Field(min_length=1)
     prerequisites: list[LocalizedText] = Field(default_factory=list)
     required_materials: list[LocalizedText] = Field(default_factory=list)
+    material_claims: list[AtomicClaim] = Field(default_factory=list)
+    safety_considerations: list[SafetyNote] = Field(default_factory=list)
     domain_tags: list[str] = Field(default_factory=list)
 
 
@@ -288,10 +427,10 @@ class InferenceRunProvenance(_StrictModel):
 
 
 class KnowledgePackage(_StrictModel):
-    """Canonical versioned procedural knowledge package."""
+    """Canonical versioned procedural knowledge package (v1.1.0, compatible with v1.0.0)."""
 
     package_id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{2,80}$")
-    schema_version: Literal["1.0.0"] = SCHEMA_VERSION
+    schema_version: Literal["1.0.0", "1.1.0"] = SCHEMA_VERSION
     revision: int = Field(ge=1)
     created_at: str = Field(description="ISO-8601 UTC creation timestamp.")
     source_media: list[SourceMediaRecord] = Field(min_length=1)
@@ -303,6 +442,9 @@ class KnowledgePackage(_StrictModel):
     terminology: list[DomainTerm] = Field(default_factory=list)
     evidence: list[EvidenceReference] = Field(default_factory=list)
     uncertainties: list[UncertaintyItem] = Field(default_factory=list)
+    conflicts: list[ConflictingObservation] = Field(default_factory=list)
+    quarantined_evidence: list[QuarantinedEvidenceRecord] = Field(default_factory=list)
+    assembly_metadata: AssemblyMetadata | None = None
     human_review: HumanReviewRecord = Field(default_factory=HumanReviewRecord)
     inference_provenance: list[InferenceRunProvenance] = Field(default_factory=list)
 
@@ -318,15 +460,28 @@ class KnowledgePackage(_StrictModel):
         if self.source_language not in self.available_languages:
             raise ValueError("source_language must be included in available_languages.")
 
-        media_by_id = _ensure_unique({m.media_id: m for m in self.source_media},
-                                     [m.media_id for m in self.source_media], "media_id")
+        media_by_id = _ensure_unique(
+            {m.media_id: m for m in self.source_media},
+            [m.media_id for m in self.source_media],
+            "media_id",
+        )
         stage_ids = _ensure_unique_ids([s.stage_id for s in self.stages], "stage_id")
         action_ids = _ensure_unique_ids([a.action_id for a in self.actions], "action_id")
         evidence_ids = _ensure_unique_ids([e.evidence_id for e in self.evidence], "evidence_id")
         uncertainty_ids = _ensure_unique_ids(
             [u.uncertainty_id for u in self.uncertainties], "uncertainty_id"
         )
-        _ensure_unique_ids([t.term_id for t in self.terminology], "term_id")
+        term_ids = _ensure_unique_ids([t.term_id for t in self.terminology], "term_id")
+        _ensure_unique_ids([c.conflict_id for c in self.conflicts], "conflict_id")
+        _ensure_unique_ids(
+            [s.safety_id for s in self.task.safety_considerations], "safety_id"
+        )
+
+        # Validate unique claim IDs across task + actions.
+        all_claim_ids: list[str] = [c.claim_id for c in self.task.material_claims]
+        for action in self.actions:
+            all_claim_ids.extend(c.claim_id for c in action.claims)
+        _ensure_unique_ids(all_claim_ids, "claim_id")
 
         # Validate evidence media links and timestamps (500ms rounding tolerance).
         for ev in self.evidence:
@@ -340,6 +495,12 @@ class KnowledgePackage(_StrictModel):
                     f"Evidence '{ev.evidence_id}' end_ms ({ev.end_ms}) exceeds duration of "
                     f"media '{ev.media_id}' ({max_ms} ms including 500ms tolerance)."
                 )
+
+        # Validate task-level material claims and safety considerations.
+        for claim in self.task.material_claims:
+            _check_refs(claim.evidence_ids, evidence_ids, "evidence_id", claim.claim_id)
+        for safety in self.task.safety_considerations:
+            _check_refs(safety.evidence_ids, evidence_ids, "evidence_id", safety.safety_id)
 
         # Validate stage <-> action references.
         action_by_id = {a.action_id: a for a in self.actions}
@@ -355,8 +516,9 @@ class KnowledgePackage(_StrictModel):
                         f"stage '{stage.stage_id}'."
                     )
 
-        # Validate action links, evidence, uncertainties, and DAG dependencies.
+        # Validate action links, claims, recovery transitions, and acyclic forward DAG.
         adjacency: dict[str, list[str]] = {aid: [] for aid in action_ids}
+        seen_transitions: set[str] = set()
         for action in self.actions:
             if action.stage_id not in stage_ids:
                 raise ValueError(
@@ -364,6 +526,8 @@ class KnowledgePackage(_StrictModel):
                 )
             _check_refs(action.evidence_ids, evidence_ids, "evidence_id", action.action_id)
             _check_refs(action.uncertainty_ids, uncertainty_ids, "uncertainty_id", action.action_id)
+            for claim in action.claims:
+                _check_refs(claim.evidence_ids, evidence_ids, "evidence_id", claim.claim_id)
             for cond in [*action.starting_conditions, *action.completion_conditions]:
                 _check_refs(cond.evidence_ids, evidence_ids, "evidence_id", cond.condition_id)
             for dp in action.decision_points:
@@ -377,6 +541,16 @@ class KnowledgePackage(_StrictModel):
                         )
             for err in action.common_errors:
                 _check_refs(err.evidence_ids, evidence_ids, "evidence_id", err.error_id)
+            for tr in action.recovery_transitions:
+                if tr.transition_id in seen_transitions:
+                    raise ValueError(f"Duplicate transition_id: '{tr.transition_id}'.")
+                seen_transitions.add(tr.transition_id)
+                if tr.target_action_id not in action_ids:
+                    raise ValueError(
+                        f"RecoveryTransition '{tr.transition_id}' references unknown "
+                        f"target_action_id '{tr.target_action_id}'."
+                    )
+                _check_refs(tr.evidence_ids, evidence_ids, "evidence_id", tr.transition_id)
             for dep in action.dependencies:
                 if dep.depends_on_action_id not in action_ids:
                     raise ValueError(
@@ -394,7 +568,7 @@ class KnowledgePackage(_StrictModel):
         for term in self.terminology:
             _check_refs(term.evidence_ids, evidence_ids, "evidence_id", term.term_id)
 
-        known_nodes = stage_ids | action_ids | evidence_ids | {t.term_id for t in self.terminology}
+        known_nodes = stage_ids | action_ids | evidence_ids | term_ids
         for unc in self.uncertainties:
             _check_refs(unc.evidence_ids, evidence_ids, "evidence_id", unc.uncertainty_id)
             _check_refs(unc.related_node_ids, known_nodes, "node_id", unc.uncertainty_id)
@@ -407,6 +581,22 @@ class KnowledgePackage(_StrictModel):
                 if self.human_review.status == "unreviewed":
                     raise ValueError(
                         f"Uncertainty '{unc.uncertainty_id}' cannot be resolved_by_human_expert "
+                        "while package human_review.status is 'unreviewed'."
+                    )
+        for conflict in self.conflicts:
+            _check_refs(conflict.evidence_ids, evidence_ids, "evidence_id", conflict.conflict_id)
+            _check_refs(
+                conflict.related_node_ids, known_nodes, "node_id", conflict.conflict_id
+            )
+            if conflict.resolution_status == "resolved_by_human_expert":
+                if not (conflict.resolution_note and conflict.resolution_note.strip()):
+                    raise ValueError(
+                        f"Conflict '{conflict.conflict_id}' marked resolved_by_human_expert "
+                        "requires a non-empty resolution_note."
+                    )
+                if self.human_review.status == "unreviewed":
+                    raise ValueError(
+                        f"Conflict '{conflict.conflict_id}' cannot be resolved_by_human_expert "
                         "while package human_review.status is 'unreviewed'."
                     )
         return self

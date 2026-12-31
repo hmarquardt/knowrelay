@@ -296,6 +296,20 @@ class GeminiDirectProvider:
                     break
                 except Exception as exc:
                     last_exc = exc
+                    # Do NOT bill or retry deterministic HTTP 400 schema/request errors
+                    # (zero inference executed server-side).
+                    status_code = getattr(exc, "code", None)
+                    if status_code == 400:
+                        budget_guard.ledger.record(
+                            run_id=f"{run_id}-try{attempts}-rejected400",
+                            model_id=model_id,
+                            input_tokens=0,
+                            output_tokens=0,
+                            thinking_tokens=0,
+                            cost_usd=0.0,
+                            note=f"HTTP_400_REJECTED_NO_TOKENS error_type={type(exc).__name__}",
+                        )
+                        raise
                     # Record failed post-submission attempt conservatively so retries
                     # can never silently bypass the hard spending ceiling.
                     budget_guard.ledger.record(

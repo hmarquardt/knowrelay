@@ -8,27 +8,50 @@
           "title": "Action Count",
           "type": "integer"
         },
-        "actions_with_evidence_ratio": {
-          "maximum": 1.0,
-          "minimum": 0.0,
-          "title": "Actions With Evidence Ratio",
-          "type": "number"
+        "action_epistemic_counts": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Action Epistemic Counts",
+          "type": "object"
+        },
+        "claim_count": {
+          "minimum": 0,
+          "title": "Claim Count",
+          "type": "integer"
+        },
+        "claim_epistemic_counts": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Claim Epistemic Counts",
+          "type": "object"
+        },
+        "conflict_count": {
+          "minimum": 0,
+          "title": "Conflict Count",
+          "type": "integer"
         },
         "dependency_dag_valid": {
           "title": "Dependency Dag Valid",
           "type": "boolean"
         },
-        "epistemic_status_counts": {
-          "additionalProperties": {
-            "type": "integer"
-          },
-          "title": "Epistemic Status Counts",
-          "type": "object"
+        "epistemic_accuracy_verified": {
+          "default": false,
+          "title": "Epistemic Accuracy Verified",
+          "type": "boolean"
         },
         "evidence_count": {
           "minimum": 0,
           "title": "Evidence Count",
           "type": "integer"
+        },
+        "evidence_epistemic_counts": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Evidence Epistemic Counts",
+          "type": "object"
         },
         "evidence_timestamps_valid": {
           "title": "Evidence Timestamps Valid",
@@ -44,7 +67,7 @@
           "title": "Latency Ms",
           "type": "integer"
         },
-        "procedural_action_coverage_ratio": {
+        "procedural_action_completeness_ratio": {
           "anyOf": [
             {
               "maximum": 1.0,
@@ -56,14 +79,25 @@
             }
           ],
           "default": null,
-          "title": "Procedural Action Coverage Ratio"
+          "title": "Procedural Action Completeness Ratio"
+        },
+        "quarantined_evidence_count": {
+          "minimum": 0,
+          "title": "Quarantined Evidence Count",
+          "type": "integer"
+        },
+        "recovery_transitions_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Recovery Transitions Count",
+          "type": "integer"
         },
         "schema_valid": {
           "title": "Schema Valid",
           "type": "boolean"
         },
-        "sequence_order_accuracy_note": {
-          "title": "Sequence Order Accuracy Note",
+        "sequence_and_dependency_note": {
+          "title": "Sequence And Dependency Note",
           "type": "string"
         },
         "shared_node_id_multilingual_alignment": {
@@ -75,16 +109,26 @@
           "title": "Stage Count",
           "type": "integer"
         },
-        "technical_translation_consistency_ratio": {
+        "structural_evidence_reference_coverage": {
           "maximum": 1.0,
           "minimum": 0.0,
-          "title": "Technical Translation Consistency Ratio",
+          "title": "Structural Evidence Reference Coverage",
           "type": "number"
         },
         "term_count": {
           "minimum": 0,
           "title": "Term Count",
           "type": "integer"
+        },
+        "translation_accuracy_note": {
+          "title": "Translation Accuracy Note",
+          "type": "string"
+        },
+        "translation_field_coverage": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Translation Field Coverage",
+          "type": "number"
         },
         "unanswered_question_count": {
           "minimum": 0,
@@ -96,32 +140,48 @@
           "title": "Uncertainty Count",
           "type": "integer"
         },
-        "unsupported_assertion_count": {
+        "unsupported_factual_assertion_count": {
           "minimum": 0,
-          "title": "Unsupported Assertion Count",
+          "title": "Unsupported Factual Assertion Count",
           "type": "integer"
         },
-        "unsupported_assertion_ids": {
+        "unsupported_factual_assertion_ids": {
           "items": {
             "type": "string"
           },
-          "title": "Unsupported Assertion Ids",
+          "title": "Unsupported Factual Assertion Ids",
           "type": "array"
+        },
+        "verified_translation_accuracy": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Verified Translation Accuracy"
         }
       },
       "required": [
         "stage_count",
         "action_count",
+        "claim_count",
         "evidence_count",
+        "quarantined_evidence_count",
+        "conflict_count",
         "uncertainty_count",
         "term_count",
-        "actions_with_evidence_ratio",
+        "structural_evidence_reference_coverage",
         "evidence_timestamps_valid",
-        "dependency_dag_valid",
-        "sequence_order_accuracy_note",
-        "technical_translation_consistency_ratio",
+        "translation_field_coverage",
         "shared_node_id_multilingual_alignment",
-        "unsupported_assertion_count",
+        "translation_accuracy_note",
+        "unsupported_factual_assertion_count",
+        "dependency_dag_valid",
+        "sequence_and_dependency_note",
         "schema_valid",
         "unanswered_question_count",
         "inference_cost_usd",
@@ -140,12 +200,6 @@
           "title": "Event Matches",
           "type": "array"
         },
-        "event_recall_ratio": {
-          "maximum": 1.0,
-          "minimum": 0.0,
-          "title": "Event Recall Ratio",
-          "type": "number"
-        },
         "events_evaluated": {
           "minimum": 0,
           "title": "Events Evaluated",
@@ -155,6 +209,10 @@
           "minimum": 0,
           "title": "Events Matched",
           "type": "integer"
+        },
+        "matching_policy": {
+          "title": "Matching Policy",
+          "type": "string"
         },
         "max_abs_start_error_ms": {
           "anyOf": [
@@ -187,6 +245,12 @@
           "title": "Missing Terms",
           "type": "array"
         },
+        "observational_event_recall_ratio": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Observational Event Recall Ratio",
+          "type": "number"
+        },
         "reference_id": {
           "title": "Reference Id",
           "type": "string"
@@ -194,6 +258,12 @@
         "reference_type": {
           "title": "Reference Type",
           "type": "string"
+        },
+        "skipped_overbroad_evidence_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Skipped Overbroad Evidence Count",
+          "type": "integer"
         },
         "term_recall_ratio": {
           "maximum": 1.0,
@@ -215,9 +285,10 @@
       "required": [
         "reference_id",
         "reference_type",
+        "matching_policy",
         "events_evaluated",
         "events_matched",
-        "event_recall_ratio",
+        "observational_event_recall_ratio",
         "terms_evaluated",
         "terms_matched",
         "term_recall_ratio"
@@ -243,6 +314,18 @@
         "event_id": {
           "title": "Event Id",
           "type": "string"
+        },
+        "evidence_duration_ms": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Evidence Duration Ms"
         },
         "matched": {
           "title": "Matched",
@@ -321,8 +404,8 @@
       "type": "array"
     },
     "schema_version": {
-      "const": "1.0.0",
-      "default": "1.0.0",
+      "const": "1.1.0",
+      "default": "1.1.0",
       "title": "Schema Version",
       "type": "string"
     },
