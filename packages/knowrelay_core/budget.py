@@ -1,0 +1,257 @@
+"""Fail-closed inference cost estimation and cumulative spending guard.
+
+Rates are verified against official Gemini Developer API pricing docs
+(https://ai.google.dev/gemini-api/docs/pricing) fetched 2026-12-31.
+Conservative Jan 1, 2027 standard rates are used for cost estimation so Phase 0
+estimates do not understate post-midnight spend.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Literal
+
+
+class AuthorizationRequiredError(RuntimeError):
+    """Raised when paid inference is attempted without an explicit positive spend ceiling."""
+
+
+class BudgetExceededError(RuntimeError):
+    """Raised when a projected request would exceed spend or request count limits."""
+
+
+@dataclass(frozen=True)
+class ModelRate:
+    model_id: str
+    input_usd_per_1m: float
+    output_usd_per_1m: float
+    free_tier_available: bool
+    supports_agentic_video: bool
+    pricing_note: str
+
+
+MODEL_RATES_USD_PER_1M: dict[str, ModelRate] = {
+    "gemini-3.8-flash": ModelRate(
+        model_id="gemini-3.8-flash",
+        input_usd_per_1m=1.50,
+        output_usd_per_1m=7.50,
+        free_tier_available=True,
+        supports_agentic_video=True,
+        pricing_note=(
+            "$0.75/$3.75 intro through 2026-12-31; $1.50/$7.50 standard starting 2027-01-01. "
+            "Standard rate used conservatively."
+        ),
+    ),
+    "gemini-3.5-flash-lite": ModelRate(
+        model_id="gemini-3.5-flash-lite",
+        input_usd_per_1m=0.30,
+        output_usd_per_1m=2.50,
+        free_tier_available=True,
+        supports_agentic_video=True,
+        pricing_note="Verified 2026-12-31 standard Paid Tier rate.",
+    ),
+    "gemini-3.1-pro-preview": ModelRate(
+        model_id="gemini-3.1-pro-preview",
+        input_usd_per_1m=2.00,
+        output_usd_per_1m=12.00,
+        free_tier_available=False,
+        supports_agentic_video=False,
+        pricing_note="For prompts <= 200k tokens (higher bracket above 200k).",
+    ),
+    "gemini-4-neon": ModelRate(
+        model_id="gemini-4-neon",
+        input_usd_per_1m=3.00,
+        output_usd_per_1m=15.00,
+        free_tier_available=False,
+        supports_agentic_video=True,
+        pricing_note="Paid tier only; verified 2026-12-31.",
+    ),
+    "gemini-4-carbon": ModelRate(
+        model_id="gemini-4-carbon",
+        input_usd_per_1m=4.00,
+        output_usd_per_1m=20.00,
+        free_tier_available=False,
+        supports_agentic_video=True,
+        pricing_note="Paid tier only; verified 2026-12-31.",
+    ),
+}
+
+# Verified official video tokenization (static 1 FPS baseline):
+# - low media_resolution: ~66 tokens/frame + ~32 audio tok/s (~100 tok/s)
+# - default/high media_resolution: ~258 tokens/frame + ~32 audio tok/s (~300 tok/s)
+TOKENS_PER_FRAME_LOW = 66
+TOKENS_PER_FRAME_HIGH = 258
+AUDIO_TOKENS_PER_SECOND = 32
+
+
+@dataclass(frozen=True)
+class CostEstimate:
+    model_id: str
+    duration_seconds: float
+    fps: float
+    media_resolution: Literal["low", "high"]
+    frame_tokens: int
+    audio_tokens: int
+    prompt_tokens: int
+    total_input_tokens: int
+    expected_output_tokens: int
+    input_cost_usd: float
+    output_cost_usd: float
+    total_estimated_cost_usd: float
+    pricing_note: str
+
+    def to_dict(self) -> dict[str, object]:
+        return asdict(self)
+
+
+def estimate_video_extraction_cost(
+    duration_seconds: float,
+    model_id: str = "gemini-3.8-flash",
+    media_resolution: Literal["low", "high"] = "high",
+    fps: float = 1.0,
+    include_audio: bool = True,
+    prompt_tokens: int = 3000,
+    expected_output_tokens: int = 8000,
+) -> CostEstimate:
+    if duration_seconds <= 0:
+        raise ValueError("duration_seconds must be positive.")
+    if fps <= 0:
+        raise ValueError("fps must be positive.")
+    if model_id not in MODEL_RATES_USD_PER_1M:
+        raise ValueError(
+            f"Unknown model_id '{model_id}'. Known models: {sorted(MODEL_RATES_USD_PER_1M)}"
+        )
+
+    rate = MODEL_RATES_USD_PER_1M[model_id]
+    frame_count = math.ceil(duration_seconds * fps)
+    tokens_per_frame = (
+        TOKENS_PER_FRAME_LOW if media_resolution == "low" else TOKENS_PER_FRAME_HIGH
+    )
+    frame_tokens = frame_count * tokens_per_frame
+    audio_tokens = math.ceil(duration_seconds * AUDIO_TOKENS_PER_SECOND) if include_audio else 0
+    total_input_tokens = frame_tokens + audio_tokens + prompt_tokens
+
+    input_cost_usd = (total_input_tokens / 1_000_000) * rate.input_usd_per_1m
+    output_cost_usd = (expected_output_tokens / 1_000_000) * rate.output_usd_per_1m
+    total_estimated_cost_usd = round(input_cost_usd + output_cost_usd, 6)
+
+    return CostEstimate(
+        model_id=model_id,
+        duration_seconds=round(duration_seconds, 3),
+        fps=fps,
+        media_resolution=media_resolution,
+        frame_tokens=frame_tokens,
+        audio_tokens=audio_tokens,
+        prompt_tokens=prompt_tokens,
+        total_input_tokens=total_input_tokens,
+        expected_output_tokens=expected_output_tokens,
+        input_cost_usd=round(input_cost_usd, 6),
+        output_cost_usd=round(output_cost_usd, 6),
+        total_estimated_cost_usd=total_estimated_cost_usd,
+        pricing_note=rate.pricing_note,
+    )
+
+
+def compute_actual_cost_usd(
+    model_id: str,
+    input_tokens: int,
+    output_tokens: int,
+    thinking_tokens: int = 0,
+) -> float:
+    rate = MODEL_RATES_USD_PER_1M.get(model_id)
+    if rate is None:
+        raise ValueError(f"Cannot compute cost for unknown model_id '{model_id}'.")
+    billable_output = output_tokens + thinking_tokens
+    cost = (input_tokens / 1_000_000) * rate.input_usd_per_1m + (
+        billable_output / 1_000_000
+    ) * rate.output_usd_per_1m
+    return round(cost, 6)
+
+
+class BudgetLedger:
+    """Persistent local spending ledger (intended for git-ignored reports/local/)."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.entries: list[dict[str, object]] = []
+        if path.is_file():
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            self.entries = list(raw.get("entries", []))
+
+    @property
+    def cumulative_spend_usd(self) -> float:
+        return round(sum(float(e.get("cost_usd", 0.0)) for e in self.entries), 6)
+
+    @property
+    def request_count(self) -> int:
+        return len(self.entries)
+
+    def record(
+        self,
+        *,
+        run_id: str,
+        model_id: str,
+        input_tokens: int,
+        output_tokens: int,
+        thinking_tokens: int,
+        cost_usd: float,
+        note: str = "",
+    ) -> None:
+        self.entries.append(
+            {
+                "run_id": run_id,
+                "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                "model_id": model_id,
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "thinking_tokens": thinking_tokens,
+                "cost_usd": round(cost_usd, 6),
+                "note": note,
+            }
+        )
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "cumulative_spend_usd": self.cumulative_spend_usd,
+            "request_count": self.request_count,
+            "entries": self.entries,
+        }
+        self.path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+class BudgetGuard:
+    """Fail-closed spending and request-count guard for paid inference."""
+
+    def __init__(
+        self,
+        *,
+        authorized_ceiling_usd: float,
+        max_requests: int,
+        ledger: BudgetLedger,
+    ) -> None:
+        self.authorized_ceiling_usd = authorized_ceiling_usd
+        self.max_requests = max_requests
+        self.ledger = ledger
+
+    def check_preflight(self, estimated_cost_usd: float) -> None:
+        if self.authorized_ceiling_usd <= 0.0:
+            raise AuthorizationRequiredError(
+                "Paid inference blocked: authorized_ceiling_usd is <= 0.00. "
+                "Obtain explicit owner budget authorization (recommended Phase 0 ceiling: $2.00)."
+            )
+        if self.ledger.request_count + 1 > self.max_requests:
+            raise BudgetExceededError(
+                f"Paid inference blocked: request {self.ledger.request_count + 1} exceeds "
+                f"max_requests ({self.max_requests})."
+            )
+        projected = round(self.ledger.cumulative_spend_usd + estimated_cost_usd, 6)
+        if projected > self.authorized_ceiling_usd:
+            raise BudgetExceededError(
+                f"Paid inference blocked: projected cumulative spend ${projected:.4f} exceeds "
+                f"authorized ceiling ${self.authorized_ceiling_usd:.4f} "
+                f"(current spend: ${self.ledger.cumulative_spend_usd:.4f}, "
+                f"estimated request: ${estimated_cost_usd:.4f})."
+            )

@@ -1,0 +1,181 @@
+{
+  "$defs": {
+    "EvaluationMetrics": {
+      "additionalProperties": false,
+      "properties": {
+        "action_count": {
+          "minimum": 0,
+          "title": "Action Count",
+          "type": "integer"
+        },
+        "actions_with_evidence_ratio": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Actions With Evidence Ratio",
+          "type": "number"
+        },
+        "dependency_dag_valid": {
+          "title": "Dependency Dag Valid",
+          "type": "boolean"
+        },
+        "evidence_count": {
+          "minimum": 0,
+          "title": "Evidence Count",
+          "type": "integer"
+        },
+        "evidence_timestamps_valid": {
+          "title": "Evidence Timestamps Valid",
+          "type": "boolean"
+        },
+        "inference_cost_usd": {
+          "minimum": 0.0,
+          "title": "Inference Cost Usd",
+          "type": "number"
+        },
+        "latency_ms": {
+          "minimum": 0,
+          "title": "Latency Ms",
+          "type": "integer"
+        },
+        "procedural_action_coverage_ratio": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Procedural Action Coverage Ratio"
+        },
+        "schema_valid": {
+          "title": "Schema Valid",
+          "type": "boolean"
+        },
+        "sequence_order_accuracy_note": {
+          "title": "Sequence Order Accuracy Note",
+          "type": "string"
+        },
+        "shared_node_id_multilingual_alignment": {
+          "title": "Shared Node Id Multilingual Alignment",
+          "type": "boolean"
+        },
+        "stage_count": {
+          "minimum": 0,
+          "title": "Stage Count",
+          "type": "integer"
+        },
+        "technical_translation_consistency_ratio": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Technical Translation Consistency Ratio",
+          "type": "number"
+        },
+        "term_count": {
+          "minimum": 0,
+          "title": "Term Count",
+          "type": "integer"
+        },
+        "unanswered_question_count": {
+          "minimum": 0,
+          "title": "Unanswered Question Count",
+          "type": "integer"
+        },
+        "uncertainty_count": {
+          "minimum": 0,
+          "title": "Uncertainty Count",
+          "type": "integer"
+        },
+        "unsupported_assertion_count": {
+          "minimum": 0,
+          "title": "Unsupported Assertion Count",
+          "type": "integer"
+        },
+        "unsupported_assertion_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Unsupported Assertion Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "stage_count",
+        "action_count",
+        "evidence_count",
+        "uncertainty_count",
+        "term_count",
+        "actions_with_evidence_ratio",
+        "evidence_timestamps_valid",
+        "dependency_dag_valid",
+        "sequence_order_accuracy_note",
+        "technical_translation_consistency_ratio",
+        "shared_node_id_multilingual_alignment",
+        "unsupported_assertion_count",
+        "schema_valid",
+        "unanswered_question_count",
+        "inference_cost_usd",
+        "latency_ms"
+      ],
+      "title": "EvaluationMetrics",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "ground_truth_status": {
+      "enum": [
+        "preliminary_unverified",
+        "partially_verified",
+        "independently_verified"
+      ],
+      "title": "Ground Truth Status",
+      "type": "string"
+    },
+    "limitations": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Limitations",
+      "type": "array"
+    },
+    "metrics": {
+      "$ref": "#/$defs/EvaluationMetrics"
+    },
+    "package_id": {
+      "title": "Package Id",
+      "type": "string"
+    },
+    "rubric_findings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Rubric Findings",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "1.0.0",
+      "default": "1.0.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "verification_requirements": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Verification Requirements",
+      "type": "array"
+    }
+  },
+  "required": [
+    "package_id",
+    "ground_truth_status",
+    "metrics"
+  ],
+  "title": "EvaluationReport",
+  "type": "object"
+}

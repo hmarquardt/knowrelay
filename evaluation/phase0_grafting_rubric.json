@@ -1,0 +1,65 @@
+{
+  "schema_version": "1.0.0",
+  "rubric_id": "phase0_grafting_preliminary_rubric",
+  "target_asset_id": "enxertia_por_garfagem",
+  "ground_truth_status": "preliminary_unverified",
+  "author_note": "Created from direct non-expert inspection of the downloaded Wikimedia Commons video (2026-12-31). Requires bilingual Portuguese-English and horticultural expert review before treating as authoritative ground truth.",
+  "expected_techniques": [
+    "fenda cheia",
+    "fenda vazia",
+    "inglês simples"
+  ],
+  "expected_terms_pt_br": [
+    "enxertia",
+    "garfagem",
+    "porta-enxerto",
+    "garfo",
+    "fitilho",
+    "saquinho de dindin",
+    "casca",
+    "seiva",
+    "índice de pegamento",
+    "brotação"
+  ],
+  "verified_observed_segments_187s_to_248s": [
+    {
+      "start_ms": 187000,
+      "end_ms": 195000,
+      "event": "Transition from fenda vazia to inglês simples; on-screen title card 'Inglês simples'; angled cut on rootstock."
+    },
+    {
+      "start_ms": 196000,
+      "end_ms": 198000,
+      "event": "Mating angled cut of scion to rootstock."
+    },
+    {
+      "start_ms": 200000,
+      "end_ms": 204000,
+      "event": "Professor explains why inglês simples is most used (yield and take/success rate)."
+    },
+    {
+      "start_ms": 204000,
+      "end_ms": 213000,
+      "event": "Wrapping union with fitilho; states bark layers must align for sap transfer."
+    },
+    {
+      "start_ms": 214000,
+      "end_ms": 223000,
+      "event": "Student raises fragility concern; professor disagrees and affirms success rate."
+    },
+    {
+      "start_ms": 225000,
+      "end_ms": 235000,
+      "event": "Covering with small plastic bag (saquinho de dindin); warns not to tie tightly at the tip so new shoots have clearance."
+    },
+    {
+      "start_ms": 236000,
+      "end_ms": 248815,
+      "event": "Closing credit card: Colégio Agrícola, Campus Planaltina, Disciplina: Fruticultura, Segundo semestre de 2012, Turma APA3, Prof. Antônio José Pacheco Leão."
+    }
+  ],
+  "required_human_review": [
+    "Bilingual Brazilian Portuguese / English reviewer verification of spoken excerpts and literal vs technical translations.",
+    "Horticultural expert verification of cut angle, cambium alignment wording, and fragility/take-rate claims."
+  ]
+}

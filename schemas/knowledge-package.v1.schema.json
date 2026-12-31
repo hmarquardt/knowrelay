@@ -1,0 +1,1246 @@
+{
+  "$defs": {
+    "ActionDependency": {
+      "additionalProperties": false,
+      "properties": {
+        "dependency_type": {
+          "enum": [
+            "prerequisite",
+            "sequential",
+            "conditional",
+            "material_state"
+          ],
+          "title": "Dependency Type",
+          "type": "string"
+        },
+        "depends_on_action_id": {
+          "title": "Depends On Action Id",
+          "type": "string"
+        },
+        "rationale": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rationale"
+        }
+      },
+      "required": [
+        "depends_on_action_id",
+        "dependency_type"
+      ],
+      "title": "ActionDependency",
+      "type": "object"
+    },
+    "Condition": {
+      "additionalProperties": false,
+      "properties": {
+        "condition_id": {
+          "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
+          "title": "Condition Id",
+          "type": "string"
+        },
+        "description": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "epistemic_status": {
+          "default": "observed_action",
+          "enum": [
+            "observed_action",
+            "spoken_instruction",
+            "model_inference",
+            "independently_verified_fact"
+          ],
+          "title": "Epistemic Status",
+          "type": "string"
+        },
+        "evidence_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "observable_cues": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Observable Cues",
+          "type": "array"
+        }
+      },
+      "required": [
+        "condition_id",
+        "description"
+      ],
+      "title": "Condition",
+      "type": "object"
+    },
+    "DecisionBranch": {
+      "additionalProperties": false,
+      "properties": {
+        "branch_id": {
+          "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
+          "title": "Branch Id",
+          "type": "string"
+        },
+        "condition_summary": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "evidence_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "label": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "target_action_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target Action Id"
+        },
+        "technique_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Technique Name"
+        }
+      },
+      "required": [
+        "branch_id",
+        "label",
+        "condition_summary"
+      ],
+      "title": "DecisionBranch",
+      "type": "object"
+    },
+    "DecisionPoint": {
+      "additionalProperties": false,
+      "properties": {
+        "branches": {
+          "items": {
+            "$ref": "#/$defs/DecisionBranch"
+          },
+          "minItems": 1,
+          "title": "Branches",
+          "type": "array"
+        },
+        "decision_id": {
+          "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
+          "title": "Decision Id",
+          "type": "string"
+        },
+        "epistemic_status": {
+          "default": "model_inference",
+          "enum": [
+            "observed_action",
+            "spoken_instruction",
+            "model_inference",
+            "independently_verified_fact"
+          ],
+          "title": "Epistemic Status",
+          "type": "string"
+        },
+        "evidence_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "prompt": {
+          "$ref": "#/$defs/LocalizedText"
+        }
+      },
+      "required": [
+        "decision_id",
+        "prompt",
+        "branches"
+      ],
+      "title": "DecisionPoint",
+      "type": "object"
+    },
+    "DomainTerm": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "literal_translation": {
+          "minLength": 1,
+          "title": "Literal Translation",
+          "type": "string"
+        },
+        "review_status": {
+          "default": "unreviewed",
+          "enum": [
+            "unreviewed",
+            "preliminary_self_review",
+            "bilingual_reviewed",
+            "domain_expert_verified"
+          ],
+          "title": "Review Status",
+          "type": "string"
+        },
+        "source_language": {
+          "minLength": 2,
+          "title": "Source Language",
+          "type": "string"
+        },
+        "source_term": {
+          "minLength": 1,
+          "title": "Source Term",
+          "type": "string"
+        },
+        "technical_equivalent": {
+          "minLength": 1,
+          "title": "Technical Equivalent",
+          "type": "string"
+        },
+        "term_id": {
+          "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
+          "title": "Term Id",
+          "type": "string"
+        },
+        "uncertainty_note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Uncertainty Note"
+        },
+        "visual_context": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Visual Context"
+        }
+      },
+      "required": [
+        "term_id",
+        "source_language",
+        "source_term",
+        "literal_translation",
+        "technical_equivalent"
+      ],
+      "title": "DomainTerm",
+      "type": "object"
+    },
+    "ErrorRecovery": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "epistemic_status": {
+          "default": "model_inference",
+          "enum": [
+            "observed_action",
+            "spoken_instruction",
+            "model_inference",
+            "independently_verified_fact"
+          ],
+          "title": "Epistemic Status",
+          "type": "string"
+        },
+        "error_id": {
+          "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
+          "title": "Error Id",
+          "type": "string"
+        },
+        "evidence_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "recovery_path": {
+          "$ref": "#/$defs/LocalizedText"
+        }
+      },
+      "required": [
+        "error_id",
+        "description",
+        "recovery_path"
+      ],
+      "title": "ErrorRecovery",
+      "type": "object"
+    },
+    "EvidenceReference": {
+      "additionalProperties": false,
+      "properties": {
+        "derivative_clip_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Derivative Clip Id"
+        },
+        "end_ms": {
+          "minimum": 0,
+          "title": "End Ms",
+          "type": "integer"
+        },
+        "english_gloss": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "English Gloss"
+        },
+        "epistemic_status": {
+          "enum": [
+            "observed_action",
+            "spoken_instruction",
+            "model_inference",
+            "independently_verified_fact"
+          ],
+          "title": "Epistemic Status",
+          "type": "string"
+        },
+        "evidence_id": {
+          "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
+          "title": "Evidence Id",
+          "type": "string"
+        },
+        "media_id": {
+          "title": "Media Id",
+          "type": "string"
+        },
+        "modality": {
+          "enum": [
+            "visual",
+            "audio",
+            "audiovisual"
+          ],
+          "title": "Modality",
+          "type": "string"
+        },
+        "source_excerpt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Verbatim source-language spoken excerpt if clearly audible; never fabricated.",
+          "title": "Source Excerpt"
+        },
+        "start_ms": {
+          "minimum": 0,
+          "title": "Start Ms",
+          "type": "integer"
+        },
+        "verification_source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Verification Source"
+        },
+        "visual_observation": {
+          "minLength": 1,
+          "title": "Visual Observation",
+          "type": "string"
+        }
+      },
+      "required": [
+        "evidence_id",
+        "media_id",
+        "start_ms",
+        "end_ms",
+        "modality",
+        "epistemic_status",
+        "visual_observation"
+      ],
+      "title": "EvidenceReference",
+      "type": "object"
+    },
+    "HumanReviewRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "last_reviewed_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Reviewed At"
+        },
+        "notes": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Notes"
+        },
+        "reviewers": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Reviewers",
+          "type": "array"
+        },
+        "status": {
+          "default": "unreviewed",
+          "enum": [
+            "unreviewed",
+            "preliminary_self_review",
+            "bilingual_reviewed",
+            "domain_expert_verified"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "title": "HumanReviewRecord",
+      "type": "object"
+    },
+    "InferenceRunProvenance": {
+      "additionalProperties": false,
+      "properties": {
+        "estimated_cost_usd": {
+          "minimum": 0.0,
+          "title": "Estimated Cost Usd",
+          "type": "number"
+        },
+        "input_tokens": {
+          "minimum": 0,
+          "title": "Input Tokens",
+          "type": "integer"
+        },
+        "latency_ms": {
+          "minimum": 0,
+          "title": "Latency Ms",
+          "type": "integer"
+        },
+        "media_resolution": {
+          "anyOf": [
+            {
+              "enum": [
+                "low",
+                "medium",
+                "high"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Media Resolution"
+        },
+        "model_id": {
+          "minLength": 1,
+          "title": "Model Id",
+          "type": "string"
+        },
+        "output_tokens": {
+          "minimum": 0,
+          "title": "Output Tokens",
+          "type": "integer"
+        },
+        "prompt_version": {
+          "minLength": 1,
+          "title": "Prompt Version",
+          "type": "string"
+        },
+        "provider": {
+          "enum": [
+            "gemini_direct",
+            "openrouter",
+            "manual_fixture"
+          ],
+          "title": "Provider",
+          "type": "string"
+        },
+        "run_id": {
+          "minLength": 1,
+          "title": "Run Id",
+          "type": "string"
+        },
+        "thinking_tokens": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Thinking Tokens",
+          "type": "integer"
+        },
+        "timestamp_utc": {
+          "minLength": 1,
+          "title": "Timestamp Utc",
+          "type": "string"
+        },
+        "verified_against_ground_truth": {
+          "default": false,
+          "title": "Verified Against Ground Truth",
+          "type": "boolean"
+        },
+        "video_fps": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Fps"
+        }
+      },
+      "required": [
+        "run_id",
+        "provider",
+        "model_id",
+        "prompt_version",
+        "input_tokens",
+        "output_tokens",
+        "estimated_cost_usd",
+        "latency_ms",
+        "timestamp_utc"
+      ],
+      "title": "InferenceRunProvenance",
+      "type": "object"
+    },
+    "LocalizedText": {
+      "additionalProperties": false,
+      "description": "Side-by-side source-language text and target-language translations.",
+      "properties": {
+        "source_language": {
+          "description": "Original BCP-47 language tag (e.g. 'pt-BR').",
+          "minLength": 2,
+          "title": "Source Language",
+          "type": "string"
+        },
+        "source_text": {
+          "minLength": 1,
+          "title": "Source Text",
+          "type": "string"
+        },
+        "translations": {
+          "additionalProperties": {
+            "$ref": "#/$defs/TranslationEntry"
+          },
+          "title": "Translations",
+          "type": "object"
+        }
+      },
+      "required": [
+        "source_language",
+        "source_text"
+      ],
+      "title": "LocalizedText",
+      "type": "object"
+    },
+    "ProceduralAction": {
+      "additionalProperties": false,
+      "properties": {
+        "action_id": {
+          "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
+          "title": "Action Id",
+          "type": "string"
+        },
+        "common_errors": {
+          "items": {
+            "$ref": "#/$defs/ErrorRecovery"
+          },
+          "title": "Common Errors",
+          "type": "array"
+        },
+        "completion_conditions": {
+          "items": {
+            "$ref": "#/$defs/Condition"
+          },
+          "title": "Completion Conditions",
+          "type": "array"
+        },
+        "decision_points": {
+          "items": {
+            "$ref": "#/$defs/DecisionPoint"
+          },
+          "title": "Decision Points",
+          "type": "array"
+        },
+        "dependencies": {
+          "items": {
+            "$ref": "#/$defs/ActionDependency"
+          },
+          "title": "Dependencies",
+          "type": "array"
+        },
+        "epistemic_status": {
+          "enum": [
+            "observed_action",
+            "spoken_instruction",
+            "model_inference",
+            "independently_verified_fact"
+          ],
+          "title": "Epistemic Status",
+          "type": "string"
+        },
+        "evidence_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "instruction": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "order": {
+          "minimum": 1,
+          "title": "Order",
+          "type": "integer"
+        },
+        "stage_id": {
+          "title": "Stage Id",
+          "type": "string"
+        },
+        "starting_conditions": {
+          "items": {
+            "$ref": "#/$defs/Condition"
+          },
+          "title": "Starting Conditions",
+          "type": "array"
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "uncertainty_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Uncertainty Ids",
+          "type": "array"
+        },
+        "verification_source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Verification Source"
+        }
+      },
+      "required": [
+        "action_id",
+        "stage_id",
+        "order",
+        "title",
+        "instruction",
+        "epistemic_status"
+      ],
+      "title": "ProceduralAction",
+      "type": "object"
+    },
+    "ProceduralStage": {
+      "additionalProperties": false,
+      "properties": {
+        "action_ids": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Action Ids",
+          "type": "array"
+        },
+        "order": {
+          "minimum": 1,
+          "title": "Order",
+          "type": "integer"
+        },
+        "stage_id": {
+          "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
+          "title": "Stage Id",
+          "type": "string"
+        },
+        "summary": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText"
+        }
+      },
+      "required": [
+        "stage_id",
+        "order",
+        "title",
+        "summary",
+        "action_ids"
+      ],
+      "title": "ProceduralStage",
+      "type": "object"
+    },
+    "SourceMediaRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "attribution_text": {
+          "minLength": 1,
+          "title": "Attribution Text",
+          "type": "string"
+        },
+        "audio_languages_observed": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Audio Languages Observed",
+          "type": "array"
+        },
+        "audio_present": {
+          "title": "Audio Present",
+          "type": "boolean"
+        },
+        "creator": {
+          "minLength": 1,
+          "title": "Creator",
+          "type": "string"
+        },
+        "download_url": {
+          "format": "uri",
+          "maxLength": 2083,
+          "minLength": 1,
+          "title": "Download Url",
+          "type": "string"
+        },
+        "duration_seconds": {
+          "exclusiveMinimum": 0,
+          "title": "Duration Seconds",
+          "type": "number"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "license_id": {
+          "description": "SPDX or CC identifier, e.g. CC-BY-SA-3.0.",
+          "minLength": 1,
+          "title": "License Id",
+          "type": "string"
+        },
+        "license_url": {
+          "format": "uri",
+          "maxLength": 2083,
+          "minLength": 1,
+          "title": "License Url",
+          "type": "string"
+        },
+        "media_format": {
+          "minLength": 1,
+          "title": "Media Format",
+          "type": "string"
+        },
+        "media_id": {
+          "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
+          "title": "Media Id",
+          "type": "string"
+        },
+        "provenance_notes": {
+          "minLength": 1,
+          "title": "Provenance Notes",
+          "type": "string"
+        },
+        "sha1_upstream": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{40}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sha1 Upstream"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "source_url": {
+          "format": "uri",
+          "maxLength": 2083,
+          "minLength": 1,
+          "title": "Source Url",
+          "type": "string"
+        },
+        "third_party_rights_notes": {
+          "default": "No additional third-party rights clearance verified beyond source declaration.",
+          "title": "Third Party Rights Notes",
+          "type": "string"
+        },
+        "title": {
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "media_id",
+        "title",
+        "creator",
+        "attribution_text",
+        "source_url",
+        "download_url",
+        "sha256",
+        "license_id",
+        "license_url",
+        "media_format",
+        "duration_seconds",
+        "audio_present",
+        "provenance_notes"
+      ],
+      "title": "SourceMediaRecord",
+      "type": "object"
+    },
+    "TaskOverview": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "domain_tags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Domain Tags",
+          "type": "array"
+        },
+        "objectives": {
+          "items": {
+            "$ref": "#/$defs/LocalizedText"
+          },
+          "minItems": 1,
+          "title": "Objectives",
+          "type": "array"
+        },
+        "prerequisites": {
+          "items": {
+            "$ref": "#/$defs/LocalizedText"
+          },
+          "title": "Prerequisites",
+          "type": "array"
+        },
+        "required_materials": {
+          "items": {
+            "$ref": "#/$defs/LocalizedText"
+          },
+          "title": "Required Materials",
+          "type": "array"
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText"
+        }
+      },
+      "required": [
+        "title",
+        "description",
+        "objectives"
+      ],
+      "title": "TaskOverview",
+      "type": "object"
+    },
+    "TranslationEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "ambiguities": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Ambiguities",
+          "type": "array"
+        },
+        "language": {
+          "description": "Target BCP-47 language tag (e.g. 'en').",
+          "minLength": 2,
+          "title": "Language",
+          "type": "string"
+        },
+        "literal_translation": {
+          "minLength": 1,
+          "title": "Literal Translation",
+          "type": "string"
+        },
+        "provenance": {
+          "$ref": "#/$defs/TranslationProvenance"
+        },
+        "technical_meaning": {
+          "minLength": 1,
+          "title": "Technical Meaning",
+          "type": "string"
+        },
+        "visual_context_notes": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Visual Context Notes"
+        }
+      },
+      "required": [
+        "language",
+        "literal_translation",
+        "technical_meaning",
+        "provenance"
+      ],
+      "title": "TranslationEntry",
+      "type": "object"
+    },
+    "TranslationProvenance": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "description": "ISO-8601 UTC timestamp.",
+          "title": "Created At",
+          "type": "string"
+        },
+        "generator_type": {
+          "enum": [
+            "model",
+            "human"
+          ],
+          "title": "Generator Type",
+          "type": "string"
+        },
+        "model_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model Id"
+        },
+        "prompt_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prompt Version"
+        },
+        "review_status": {
+          "default": "unreviewed",
+          "enum": [
+            "unreviewed",
+            "preliminary_self_review",
+            "bilingual_reviewed",
+            "domain_expert_verified"
+          ],
+          "title": "Review Status",
+          "type": "string"
+        },
+        "reviewer_note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reviewer Note"
+        }
+      },
+      "required": [
+        "generator_type",
+        "created_at"
+      ],
+      "title": "TranslationProvenance",
+      "type": "object"
+    },
+    "UncertaintyItem": {
+      "additionalProperties": false,
+      "properties": {
+        "category": {
+          "enum": [
+            "occlusion",
+            "audio_clarity",
+            "terminology_ambiguity",
+            "unspoken_tacit_step",
+            "sampling_limitation",
+            "missing_prerequisite",
+            "other"
+          ],
+          "title": "Category",
+          "type": "string"
+        },
+        "evidence_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "question": {
+          "minLength": 1,
+          "title": "Question",
+          "type": "string"
+        },
+        "related_node_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Related Node Ids",
+          "type": "array"
+        },
+        "resolution_note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resolution Note"
+        },
+        "resolution_status": {
+          "default": "unresolved",
+          "enum": [
+            "unresolved",
+            "partially_resolved",
+            "resolved_by_human_expert"
+          ],
+          "title": "Resolution Status",
+          "type": "string"
+        },
+        "uncertainty_id": {
+          "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
+          "title": "Uncertainty Id",
+          "type": "string"
+        },
+        "why_unresolved": {
+          "minLength": 1,
+          "title": "Why Unresolved",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uncertainty_id",
+        "category",
+        "question",
+        "why_unresolved"
+      ],
+      "title": "UncertaintyItem",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Canonical versioned procedural knowledge package.",
+  "properties": {
+    "actions": {
+      "items": {
+        "$ref": "#/$defs/ProceduralAction"
+      },
+      "minItems": 1,
+      "title": "Actions",
+      "type": "array"
+    },
+    "available_languages": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Available Languages",
+      "type": "array"
+    },
+    "created_at": {
+      "description": "ISO-8601 UTC creation timestamp.",
+      "title": "Created At",
+      "type": "string"
+    },
+    "evidence": {
+      "items": {
+        "$ref": "#/$defs/EvidenceReference"
+      },
+      "title": "Evidence",
+      "type": "array"
+    },
+    "human_review": {
+      "$ref": "#/$defs/HumanReviewRecord"
+    },
+    "inference_provenance": {
+      "items": {
+        "$ref": "#/$defs/InferenceRunProvenance"
+      },
+      "title": "Inference Provenance",
+      "type": "array"
+    },
+    "package_id": {
+      "pattern": "^[a-z0-9][a-z0-9_-]{2,80}$",
+      "title": "Package Id",
+      "type": "string"
+    },
+    "revision": {
+      "minimum": 1,
+      "title": "Revision",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": "1.0.0",
+      "default": "1.0.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source_language": {
+      "minLength": 2,
+      "title": "Source Language",
+      "type": "string"
+    },
+    "source_media": {
+      "items": {
+        "$ref": "#/$defs/SourceMediaRecord"
+      },
+      "minItems": 1,
+      "title": "Source Media",
+      "type": "array"
+    },
+    "stages": {
+      "items": {
+        "$ref": "#/$defs/ProceduralStage"
+      },
+      "minItems": 1,
+      "title": "Stages",
+      "type": "array"
+    },
+    "task": {
+      "$ref": "#/$defs/TaskOverview"
+    },
+    "terminology": {
+      "items": {
+        "$ref": "#/$defs/DomainTerm"
+      },
+      "title": "Terminology",
+      "type": "array"
+    },
+    "uncertainties": {
+      "items": {
+        "$ref": "#/$defs/UncertaintyItem"
+      },
+      "title": "Uncertainties",
+      "type": "array"
+    }
+  },
+  "required": [
+    "package_id",
+    "revision",
+    "created_at",
+    "source_media",
+    "source_language",
+    "available_languages",
+    "task",
+    "stages",
+    "actions"
+  ],
+  "title": "KnowledgePackage",
+  "type": "object"
+}

@@ -1,0 +1,42 @@
+name: Validate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate schemas, tests, lint, and secrets
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python and sync dependencies
+        run: uv sync --locked
+
+      - name: Check exported JSON Schemas
+        run: uv run python tools/export_schemas.py --check
+
+      - name: Run Ruff lint
+        run: uv run ruff check packages tools tests
+
+      - name: Run unit tests
+        run: uv run pytest -v
+
+      - name: Run secret and media hygiene scan
+        run: uv run python tools/secret_scan.py
+# Deployment jobs are intentionally deferred until Phase 6 (WPS-25).
+# Production deploys will be gated behind validate + CLOUDFLARE_DEPLOY_ENABLED==true
+# or explicit workflow_dispatch with deploy_production=true on main.

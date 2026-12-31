@@ -1,0 +1,133 @@
+{
+  "schema_version": "1.0.0",
+  "asset_id": "enxertia_por_garfagem",
+  "act_assignment": "Act II — Across languages (Phase 0 technical spike)",
+  "status": "acquired_and_inspected",
+  "title": "File:Enxertia_por_garfagem.webm",
+  "source_page_url": "https://commons.wikimedia.org/wiki/File:Enxertia_por_garfagem.webm",
+  "download_url": "https://upload.wikimedia.org/wikipedia/commons/f/fa/Enxertia_por_garfagem.webm",
+  "creator": "Nevinho",
+  "attribution_required": "Nevinho (Wikimedia Commons), CC BY-SA 3.0; closing credit card reads Colégio Agrícola, Campus Planaltina, Disciplina: Fruticultura, 2012/2, Turma APA3, Prof. Antônio José Pacheco Leão",
+  "license_id": "CC-BY-SA-3.0",
+  "license_url": "https://creativecommons.org/licenses/by-sa/3.0",
+  "upload_timestamp_utc": "2012-11-27T15:50:10Z",
+  "original_date": "2012-11-25",
+  "declared_description": "Prof. Antônio José Pacheco Leão, do IFB-Campus Planaltina (DF) ensina como realizar enxertia em manga ou abacate, utilizando as chamadas técnicas da 'fenda cheia', da 'fenda vazia' e a 'inglês simples'.",
+  "mime_type": "video/webm",
+  "size_bytes": 27360853,
+  "duration_seconds": 248.815,
+  "width": 960,
+  "height": 540,
+  "sha1_upstream": "763f9391afe66e50dfa4bde62adc56fa4e0490c4",
+  "sha1_local_verified": true,
+  "sha256_local": "56d08197027baf52db0513633a587ca57260d0f4573f9bf1c06352b823c87f30",
+  "local_relative_path": "media/raw/enxertia_por_garfagem.webm",
+  "ffprobe_summary": {
+    "format_name": "matroska,webm",
+    "duration": "248.815000",
+    "size": "27360853",
+    "bit_rate": "879717",
+    "tags": {
+      "encoder": "Lavf54.10.100",
+      "creation_time": "2012-11-24T12:31:42.000000Z"
+    },
+    "streams": [
+      {
+        "index": 0,
+        "codec_type": "video",
+        "codec_name": "vp8",
+        "width": 960,
+        "height": 540,
+        "r_frame_rate": "2997/100",
+        "avg_frame_rate": "2997/100"
+      },
+      {
+        "index": 1,
+        "codec_type": "audio",
+        "codec_name": "vorbis",
+        "sample_rate": "44100",
+        "channels": 2,
+        "channel_layout": "stereo"
+      }
+    ]
+  },
+  "inspection_findings": {
+    "inspected_at_utc": "2026-12-31T20:41:00Z",
+    "inspection_method": "Direct multimodal inspection of downloaded media via read_file (frames + audio) and ffprobe. Note: the 187000–248815 ms segment returned full embedded frames and transcript inline; earlier tool windows (0–187000 ms) were truncated/omitted as unavailable by the harness after context media limits, so segment-level timestamps below record only what was directly verified inline in 187000–248815 ms.",
+    "audio_present": true,
+    "spoken_language_observed": "pt-BR (Brazilian Portuguese)",
+    "audio_clarity_notes": "Audible Brazilian Portuguese outdoor instructional speech from instructor plus brief student interjections/questions. Clear enough to capture grafting rationale, bark alignment, and plastic-bag instructions, though overlapping off-camera comments occur (e.g., around 03:17–03:20 and 03:34–03:44).",
+    "visual_clarity_notes": "Portrait (vertical) phone video pillarboxed inside a 960x540 16:9 canvas with large black bars on left and right, reducing effective pixel width on the plant stem and knife cuts. Daylight outdoor framing under trees; instructor wearing red polo shirt; generally stable medium shot with small stem details.",
+    "observed_techniques": [
+      "fenda vazia (referenced at 03:06–03:07 transition)",
+      "inglês simples (demonstrated end-to-end 03:08–03:54 with on-screen title card 'Inglês simples')"
+    ],
+    "observed_tools_and_materials": [
+      "rootstock stem (potted seedling in foreground)",
+      "scion stem",
+      "grafting knife / sharp blade (for angled cut at 03:12–03:15)",
+      "thin transparent grafting tape / fitilho",
+      "narrow clear plastic humidity bag (saquinho de dindin)"
+    ],
+    "timeline_segments": [
+      {
+        "start_ms": 187000,
+        "end_ms": 195000,
+        "summary": "Transition from fenda vazia; on-screen title 'Inglês simples'; instructor makes angled cut on rootstock."
+      },
+      {
+        "start_ms": 196000,
+        "end_ms": 198000,
+        "summary": "Instructor aligns and joins angled cut of scion onto rootstock."
+      },
+      {
+        "start_ms": 200000,
+        "end_ms": 204000,
+        "summary": "Instructor explains inglês simples is the most widely used technique due to yield/speed and take rate."
+      },
+      {
+        "start_ms": 204000,
+        "end_ms": 213000,
+        "summary": "Instructor wraps union with fitilho; notes bark layers must align for sap transfer."
+      },
+      {
+        "start_ms": 214000,
+        "end_ms": 223000,
+        "summary": "Student questions fragility compared to enclosed cut; instructor disagrees and affirms grafting success."
+      },
+      {
+        "start_ms": 225000,
+        "end_ms": 235000,
+        "summary": "Instructor places clear plastic bag (saquinho de dindin) over scion; warns not to tie tightly at tip so new shoots have room to sprout."
+      },
+      {
+        "start_ms": 236000,
+        "end_ms": 248815,
+        "summary": "Closing green credit card: Colégio Agrícola, Campus Planaltina, Disciplina: Fruticultura, Segundo semestre de 2012, Turma APA3, Prof. Antônio José Pacheco Leão."
+      }
+    ],
+    "occlusion_and_sampling_risks": [
+      "Portrait letterboxing/pillarboxing reduces horizontal resolution on thin stems inside 960x540 container.",
+      "Angled cut and scion mating (03:12–03:17) happen quickly over ~1–2 seconds; low FPS sampling can miss exact blade angle and cambium-matching side.",
+      "Fingers momentarily obscure the cut seam during wrapping (03:24–03:33).",
+      "Overlapping student speech outdoors may cause partial transcription ambiguity."
+    ],
+    "third_party_rights_observations": "Closing credit card identifies Colégio Agrícola / Campus Planaltina (2012, Disciplina: Fruticultura, Turma APA3, Prof. Antônio José Pacheco Leão). Background students/bystanders are partially visible and heard speaking off-camera. CC BY-SA 3.0 copyright license does not confer consent for voice cloning, impersonation, or fabricated quotes. Do not crop/identify uncredited bystanders.",
+    "suitable_for_procedural_analysis": true
+  },
+  "derivatives": [
+    {
+      "derivative_id": "representative_clip_01",
+      "purpose": "Complete single-technique demonstration clip (Inglês simples) for low-cost Phase 0C multimodal extraction spike.",
+      "local_relative_path": "media/derivatives/enxertia_por_garfagem/representative_clip_01.webm",
+      "ffmpeg_command": "ffmpeg -y -ss 187.000 -i media/raw/enxertia_por_garfagem.webm -t 49.000 -c:v libvpx-vp9 -crf 32 -b:v 0 -c:a libopus -b:a 64k media/derivatives/enxertia_por_garfagem/representative_clip_01.webm",
+      "original_start_ms": 187000,
+      "original_end_ms": 236000,
+      "duration_seconds": 49.015,
+      "sha256": "28f6b52f4120eada4925de8960947808c920d62d4ff6a982e574439dc5a6ce22",
+      "committed_to_git": false
+    }
+  ],
+  "third_party_rights_notes": "CC BY-SA 3.0 declared by uploader Nevinho (Own work). Closing credits reference Colégio Agrícola / Campus Planaltina and Prof. Antônio José Pacheco Leão. Background students visible/audible. Retain attribution and ShareAlike compliance; never impersonate or clone voice.",
+  "git_distribution_policy": "Do not commit source or derived media files until distribution review completes."
+}
