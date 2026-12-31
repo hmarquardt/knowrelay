@@ -46,6 +46,13 @@
           "title": "Detected Gap Count",
           "type": "integer"
         },
+        "detected_source_languages": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Detected Source Languages",
+          "type": "array"
+        },
         "merged_duplicate_action_count": {
           "default": 0,
           "minimum": 0,

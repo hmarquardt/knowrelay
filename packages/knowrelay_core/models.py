@@ -288,6 +288,7 @@ class AssemblyMetadata(_StrictModel):
     merged_duplicate_evidence_count: int = Field(default=0, ge=0)
     merged_duplicate_action_count: int = Field(default=0, ge=0)
     detected_gap_count: int = Field(default=0, ge=0)
+    detected_source_languages: list[str] = Field(default_factory=list)
     segment_manifest_refs: list[dict[str, object]] = Field(default_factory=list)
 
 

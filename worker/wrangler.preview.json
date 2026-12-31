@@ -1,0 +1,17 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "knowrelay-preview",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "../app/dist",
+    "binding": "ASSETS",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "404-page"
+  },
+  "vars": {
+    "PREVIEW_MODE": "true",
+    "APP_COMMIT_SHA": "local-phase2-preview",
+    "INFERENCE_ENABLED": "false"
+  }
+}

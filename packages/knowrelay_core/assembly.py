@@ -93,12 +93,35 @@ def _prefixed(prefix: str, raw_id: str) -> str:
     return clean[:60]
 
 
+def _normalize_lang_if_bare_match(
+    tag: str,
+    canonical_source_language: str | None,
+) -> str:
+    """Normalize a bare primary subtag (e.g. 'pt') only when canonical matches its primary tag.
+
+    Never collapses distinct regional variants (e.g. 'pt-PT' vs 'pt-BR').
+    """
+    if not canonical_source_language or "-" in tag or tag == "und":
+        return tag
+    primary = canonical_source_language.split("-", 1)[0].lower()
+    if tag.lower() == primary:
+        return canonical_source_language
+    return tag
+
+
+def _retag_localized(obj, target_src: str):
+    if obj.source_language == target_src:
+        return obj
+    return obj.model_copy(update={"source_language": target_src})
+
+
 def assemble_window_packages(
     windows: list[WindowExtractionInput],
     *,
     package_id: str,
     overlap_seconds: float = 10.0,
     gap_threshold_ms: int = 20000,
+    canonical_source_language: str | None = None,
 ) -> tuple[KnowledgePackage, AssemblyAudit]:
     """Deterministically assemble 1+ window packages (single- or multi-video) into v1.1.0."""
     if not windows:
@@ -119,19 +142,144 @@ def assemble_window_packages(
             if m.media_id not in media_by_id:
                 media_by_id[m.media_id] = m
 
-    available_langs: list[str] = []
+    # Preserve raw detected source languages verbatim before any safe bare-subtag normalization.
+    detected_src_langs: list[str] = []
     for w in ordered_windows:
+        raw_src = w.package.source_language
+        if raw_src not in detected_src_langs:
+            detected_src_langs.append(raw_src)
+
+    src_lang = canonical_source_language or ordered_windows[0].package.source_language
+    available_langs: list[str] = []
+    if src_lang not in available_langs:
+        available_langs.append(src_lang)
+
+    normalized_windows: list[WindowExtractionInput] = []
+    regional_conflicts: list[ConflictingObservation] = []
+    for w in ordered_windows:
+        raw_src = w.package.source_language
+        norm_src = _normalize_lang_if_bare_match(raw_src, canonical_source_language)
+        if (
+            canonical_source_language
+            and norm_src != canonical_source_language
+            and raw_src != "und"
+            and raw_src.split("-", 1)[0].lower()
+            == canonical_source_language.split("-", 1)[0].lower()
+        ):
+            # Distinct regional variant (e.g. pt-PT vs pt-BR): preserve both & flag conflict!
+            if norm_src not in available_langs:
+                available_langs.append(norm_src)
+            regional_conflicts.append(
+                ConflictingObservation(
+                    conflict_id=f"conflict_lang_{len(regional_conflicts) + 1:02d}",
+                    topic=(
+                        f"Distinct regional source language variant detected: "
+                        f"'{raw_src}' vs canonical '{canonical_source_language}'"
+                    ),
+                    window_a_id="canonical_metadata",
+                    window_b_id=w.window_id,
+                    observation_a=(
+                        f"Canonical source language confirmed as '{canonical_source_language}'."
+                    ),
+                    observation_b=f"Window '{w.window_id}' detected regional variant '{raw_src}'.",
+                    related_node_ids=[],
+                    evidence_ids=[],
+                    resolution_status="unresolved",
+                )
+            )
         for lang in w.package.available_languages:
-            if lang not in available_langs:
-                available_langs.append(lang)
-    src_lang = ordered_windows[0].package.source_language
+            mapped_lang = _normalize_lang_if_bare_match(lang, canonical_source_language)
+            if mapped_lang not in available_langs:
+                available_langs.append(mapped_lang)
+
+        if norm_src != raw_src:
+            # Safely retag source_language on LocalizedText fields inside this window only.
+            pkg = w.package
+            new_stages = [
+                s.model_copy(
+                    update={
+                        "title": _retag_localized(s.title, norm_src),
+                        "summary": _retag_localized(s.summary, norm_src),
+                    }
+                )
+                for s in pkg.stages
+            ]
+            new_actions = [
+                a.model_copy(
+                    update={
+                        "title": _retag_localized(a.title, norm_src),
+                        "instruction": _retag_localized(a.instruction, norm_src),
+                        "claims": [
+                            c.model_copy(
+                                update={"statement": _retag_localized(c.statement, norm_src)}
+                            )
+                            for c in a.claims
+                        ],
+                    }
+                )
+                for a in pkg.actions
+            ]
+            new_terms = [
+                t.model_copy(update={"source_language": norm_src}) for t in pkg.terminology
+            ]
+            new_task = pkg.task.model_copy(
+                update={
+                    "title": _retag_localized(pkg.task.title, norm_src),
+                    "description": _retag_localized(pkg.task.description, norm_src),
+                    "objectives": [_retag_localized(o, norm_src) for o in pkg.task.objectives],
+                    "prerequisites": [
+                        _retag_localized(p, norm_src) for p in pkg.task.prerequisites
+                    ],
+                    "required_materials": [
+                        _retag_localized(m, norm_src) for m in pkg.task.required_materials
+                    ],
+                    "material_claims": [
+                        c.model_copy(update={"statement": _retag_localized(c.statement, norm_src)})
+                        for c in pkg.task.material_claims
+                    ],
+                    "safety_considerations": [
+                        sn.model_copy(
+                            update={"description": _retag_localized(sn.description, norm_src)}
+                        )
+                        for sn in pkg.task.safety_considerations
+                    ],
+                }
+            )
+            new_avail = list(dict.fromkeys(
+                _normalize_lang_if_bare_match(lg, canonical_source_language)
+                for lg in pkg.available_languages
+            ))
+            pkg = pkg.model_copy(
+                update={
+                    "source_language": norm_src,
+                    "available_languages": new_avail,
+                    "stages": new_stages,
+                    "actions": new_actions,
+                    "terminology": new_terms,
+                    "task": new_task,
+                }
+            )
+            w = WindowExtractionInput(
+                window_id=w.window_id,
+                package=pkg,
+                clip_offset_ms=w.clip_offset_ms,
+                clip_duration_ms=w.clip_duration_ms,
+                media_id=w.media_id,
+                derivative_clip_id=w.derivative_clip_id,
+                extra_meta=w.extra_meta,
+            )
+        normalized_windows.append(w)
+
+    ordered_windows = normalized_windows
 
     # Reconcile evidence across windows (dedup overlaps; preserve conflicts).
     evidence_list: list[EvidenceReference] = []
     ev_owner: dict[str, str] = {}
     ev_remap_by_window: dict[str, dict[str, str]] = {}
-    conflicts: list[ConflictingObservation] = []
-    conflict_idx = 0
+    conflicts: list[ConflictingObservation] = list(regional_conflicts)
+    conflict_idx = len(regional_conflicts)
+    for rc in regional_conflicts:
+        audit.conflicts_recorded.append(rc.conflict_id)
 
     for w_idx, w in enumerate(ordered_windows, 1):
         prefix = f"w{w_idx:02d}"
@@ -631,6 +779,7 @@ def assemble_window_packages(
         merged_duplicate_evidence_count=len(audit.merged_duplicate_evidence),
         merged_duplicate_action_count=len(audit.merged_duplicate_actions),
         detected_gap_count=gap_count,
+        detected_source_languages=detected_src_langs,
         segment_manifest_refs=[
             {
                 "window_id": w.window_id,

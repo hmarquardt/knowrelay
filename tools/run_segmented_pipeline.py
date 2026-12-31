@@ -71,6 +71,14 @@ def main() -> int:
     )
     parser.add_argument("--max-output-tokens", type=int, default=16384)
     parser.add_argument("--source-language", default="auto")
+    parser.add_argument(
+        "--canonical-source-language",
+        default=None,
+        help=(
+            "Confirmed canonical BCP-47 source tag for safe bare-subtag normalization "
+            "on assembly."
+        ),
+    )
     parser.add_argument("--target-language", default="en")
     parser.add_argument("--domain-context", default=None)
     parser.add_argument("--auto-crop", action="store_true")
@@ -298,10 +306,14 @@ def main() -> int:
             }
         )
 
+    canonical_src = args.canonical_source_language or (
+        args.source_language if args.source_language and args.source_language != "auto" else None
+    )
     assembled, a_audit = assemble_window_packages(
         windows_out,
         package_id=args.package_id,
         overlap_seconds=args.overlap_seconds,
+        canonical_source_language=canonical_src,
     )
     schema = json.loads(
         (ROOT / "schemas" / "knowledge-package.v1.schema.json").read_text(encoding="utf-8")

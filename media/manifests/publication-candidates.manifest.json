@@ -1,0 +1,75 @@
+{
+  "schema_version": "1.0.0",
+  "generated_at_utc": "2026-12-31T23:20:00Z",
+  "publication_status": "proposed_unapproved",
+  "approval_note": "Sanitized candidate manifest prepared during Phase 2. No third-party media binaries or unreviewed Phase 1 outputs are committed to Git or bundled into app/dist/.",
+  "tiers": {
+    "synthetic_development_fixtures": [
+      "schemas/examples/sample-package.v1.1.json",
+      "schemas/examples/sample-app-view.v1.json",
+      "app/src/data/syntheticCatalog.ts"
+    ],
+    "local_evaluation_packages_git_ignored": [
+      "reports/local/phase1/pottery_seq.package.json",
+      "reports/local/phase2/graft_full_seg_v2.package.json",
+      "reports/local/phase1/origami_mv.package.json"
+    ],
+    "proposed_publication_candidates": [
+      {
+        "package_id": "pottery-p1-seq",
+        "act": "Act I — Across Generations",
+        "title": "Traditional Pottery Making (Northern Region, Ghana)",
+        "source_page_url": "https://commons.wikimedia.org/wiki/File:Pottery_02.webm",
+        "creator": "daSupremo",
+        "license_id": "CC-BY-SA-4.0",
+        "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+        "share_alike_required_for_redistributed_video": true,
+        "transformations_planned": "Optional transcoded MP4/WebM streaming derivative for Phase 6 R2 hosting (with attribution and modification notice).",
+        "review_status": "preliminary_unverified",
+        "remaining_gates": [
+          "Local Northern Ghana language speaker review (do not fabricate translations).",
+          "Pottery practitioner review of visual observations and inferred rationale.",
+          "Owner approval of ShareAlike hosting strategy and public release."
+        ]
+      },
+      {
+        "package_id": "enxertia-p1-full-segmented-v2",
+        "act": "Act II — Across Languages",
+        "title": "Fruit Tree Grafting (Brazil)",
+        "source_page_url": "https://commons.wikimedia.org/wiki/File:Enxertia_por_garfagem.webm",
+        "creator": "Nevinho",
+        "additional_credit_context": "Closing credit card: Colégio Agrícola, Campus Planaltina, Disciplina: Fruticultura, 2012/2, Turma APA3, Prof. Antônio José Pacheco Leão",
+        "license_id": "CC-BY-SA-3.0",
+        "license_url": "https://creativecommons.org/licenses/by-sa/3.0",
+        "share_alike_required_for_redistributed_video": true,
+        "transformations_planned": "Center pillarbox crop (528:528:186:6) for analysis; optional MP4/WebM streaming derivative for Phase 6 R2 hosting.",
+        "review_status": "preliminary_unverified",
+        "remaining_gates": [
+          "Bilingual pt-BR / English review of spoken excerpts and literal vs technical terms.",
+          "Horticultural expert review (e.g., fenda vazia technical equivalent).",
+          "Owner approval of ShareAlike hosting strategy and public release."
+        ]
+      },
+      {
+        "package_id": "origami-p1-multivideo",
+        "act": "Act III — Across Experience Levels",
+        "title": "Hexagonal Origami Box (Parts 1 & 2)",
+        "source_page_urls": [
+          "https://commons.wikimedia.org/wiki/File:Hexagonal_origami_box_part_1.ogv",
+          "https://commons.wikimedia.org/wiki/File:Hexagonal_origami_box_part_2.ogv"
+        ],
+        "creator": "Slashme",
+        "license_id": "CC-BY-SA-3.0",
+        "license_url": "https://creativecommons.org/licenses/by-sa/3.0",
+        "share_alike_required_for_redistributed_video": true,
+        "transformations_planned": "Transcode Ogg Theora -> H.264 MP4 / VP9 WebM to resolve browser seeking compatibility and unmarked keyframes.",
+        "review_status": "preliminary_unverified",
+        "remaining_gates": [
+          "Complete extraction of missing Part 1 windows (00:00–00:30, 02:05–11:55) pending separate budget authorization.",
+          "Real novice owner attempt with plain two-tone paper during Phase 3.",
+          "Owner approval of ShareAlike hosting strategy and public release."
+        ]
+      }
+    ]
+  }
+}

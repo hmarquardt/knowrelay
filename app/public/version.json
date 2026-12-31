@@ -1,0 +1,7 @@
+{
+  "service": "knowrelay",
+  "phase": "phase2-local",
+  "commit_sha": "local-phase2",
+  "analytics_registered": false,
+  "inference_enabled": false
+}

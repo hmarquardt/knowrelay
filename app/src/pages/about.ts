@@ -1,0 +1,80 @@
+import { renderFooter, renderHeader } from "../lib/brand";
+
+export function renderAbout(root: HTMLElement): void {
+  root.innerHTML = `
+    ${renderHeader("/about/")}
+    <main id="main">
+      <section class="page-header">
+        <div class="container">
+          <p class="eyebrow">About KnowRelay</p>
+          <h1>Project vision, credits, and open decisions</h1>
+          <p class="lead">
+            KnowRelay is an Elastic Banana application created by Hank Marquardt for the Google DeepMind
+            New Year Virtual Hackathon 2027.
+          </p>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="container prose">
+          <h2>Source media attribution</h2>
+          <p>
+            Raw third-party videos are <strong>not</strong> committed to the public KnowRelay repository.
+            During local development, the studio streams verified copies from git-ignored directories while
+            preserving creator attribution and exact license versions.
+          </p>
+          <div class="data-table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Act</th>
+                  <th>Source Title</th>
+                  <th>Creator</th>
+                  <th>License</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Act I — Pottery</td>
+                  <td><a href="https://commons.wikimedia.org/wiki/File:Pottery_02.webm" target="_blank" rel="noopener noreferrer">File:Pottery_02.webm</a></td>
+                  <td>daSupremo</td>
+                  <td><a href="https://creativecommons.org/licenses/by-sa/4.0" target="_blank" rel="noopener noreferrer">CC BY-SA 4.0</a></td>
+                </tr>
+                <tr>
+                  <td>Act II — Grafting</td>
+                  <td><a href="https://commons.wikimedia.org/wiki/File:Enxertia_por_garfagem.webm" target="_blank" rel="noopener noreferrer">File:Enxertia_por_garfagem.webm</a></td>
+                  <td>Nevinho (feat. Prof. Antônio José Pacheco Leão)</td>
+                  <td><a href="https://creativecommons.org/licenses/by-sa/3.0" target="_blank" rel="noopener noreferrer">CC BY-SA 3.0</a></td>
+                </tr>
+                <tr>
+                  <td>Act III — Origami</td>
+                  <td>
+                    <a href="https://commons.wikimedia.org/wiki/File:Hexagonal_origami_box_part_1.ogv" target="_blank" rel="noopener noreferrer">Part 1</a> &amp;
+                    <a href="https://commons.wikimedia.org/wiki/File:Hexagonal_origami_box_part_2.ogv" target="_blank" rel="noopener noreferrer">Part 2</a>
+                  </td>
+                  <td>Slashme</td>
+                  <td><a href="https://creativecommons.org/licenses/by-sa/3.0" target="_blank" rel="noopener noreferrer">CC BY-SA 3.0</a></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h2>Ethics &amp; consent boundaries</h2>
+          <p>
+            A Creative Commons copyright license does <strong>not</strong> imply consent for impersonation,
+            voice cloning, or simulated endorsements. KnowRelay never fabricates quotations, clones voices,
+            or presents model inferences as statements from the recorded experts.
+          </p>
+
+          <h2>Privacy &amp; software licensing status</h2>
+          <ul>
+            <li><strong>Analytics:</strong> CFLab Analytics integration is inert in local and preview builds and requires an explicit owner-registered Site ID before activation.</li>
+            <li><strong>Credentials &amp; paid inference:</strong> No API keys are exposed to the browser, and paid Gemini inference is disabled in Phase 2.</li>
+            <li><strong>Software license:</strong> Final software license selection is deferred pending competition eligibility confirmation.</li>
+          </ul>
+        </div>
+      </section>
+    </main>
+    ${renderFooter()}
+  `;
+}

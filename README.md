@@ -6,7 +6,7 @@
 
 KnowRelay transforms recorded or live demonstrations of human expertise into structured, evidence-backed, interactive, multilingual apprenticeships. It is an Elastic Banana application built for the **Google DeepMind New Year Virtual Hackathon 2027**.
 
-> **Status (Phase 1 on branch `phase1/generalized-engine` — 2026-12-31):** Generalized multimodal knowledge engine (`v1.1.0` schema, strict `MM:SS` timestamp parser with quarantine, overlapping segmentation & multi-video assembly, domain-independent prompts, atomic claims, separated evaluation metrics, and portable Phase 2 app contract) completed across all three acts (`enxertia_por_garfagem`, `pottery_02`, and `hexagonal_origami_box` Parts 1 & 2). Phase 1 conservative spend: `$1.1327` (`$0.4173` Dec 31 active rate) of `$5.00` ceiling. Awaiting owner review before merge to `main` or Phase 2. No production deployment, Cloudflare provisioning, DNS change, or analytics registration has occurred.
+> **Status (Phase 2 on branch `phase2/evidence-explorer-studio` — 2026-12-31):** Local **Evidence Explorer Studio** (`app/`, `worker/`, strict CSP, zero inline scripts/styles, `web_standard_check.py` 0 errors/0 warnings, 17/17 Playwright E2E checks passing across desktop & mobile) built over the merged Phase 1 engine (`110d6d7`), plus BCP-47 `pt-BR`/`pt` assembly fix (`translation_field_coverage: 1.0`). Phase 2 paid inference spend: **`$0.00`**. Awaiting owner review before merge to `main`, push, provisioning, or Phase 3. No production deployment, Cloudflare provisioning, DNS change, or analytics registration has occurred.
 >
 > **License:** Pending explicit owner selection (do not assume a final software license yet).
 >
@@ -32,8 +32,8 @@ knowrelay/
 ├── evaluation/                # Preliminary rubrics & future benchmark specs
 ├── reports/                   # Sanitized Phase 0 report (reports/local/ is git-ignored)
 ├── docs/                      # Charter, ADR, competition notes, roadmap, policies
-├── app/                       # Deferred Phase 2+ Vite + TypeScript frontend
-└── worker/                    # Deferred Phase 2+ Cloudflare Worker API
+├── app/                       # Phase 2 Evidence Explorer Studio (Vite + TypeScript)
+└── worker/                    # Phase 2 Cloudflare Worker API & security header wrapper
 ```
 
 ## Local Setup & Validation
@@ -69,3 +69,15 @@ uv run python tools/run_extraction.py \
 - [Security & Privacy Boundaries](docs/security-and-privacy.md)
 - [Deployment & Rollback Plan](docs/deployment-and-rollback.md)
 - [Phase 0 Completion Report](reports/phase0-report.md)
+- [Phase 1 Completion Report](reports/phase1-report.md)
+- [Phase 2 Completion Report](reports/phase2-report.md)
+- [Origami Part 1 Coverage Audit](docs/origami-coverage-audit.md)
+- [Media Hosting Investigation](docs/media-hosting-investigation.md)
+
+## Running the Local Evidence Explorer Studio (Phase 2)
+
+```sh
+cd app
+npm install
+npm run dev   # http://127.0.0.1:4173 (serves git-ignored Phase 1 packages & HTTP 206 local media)
+```

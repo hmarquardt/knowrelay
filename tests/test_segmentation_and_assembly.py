@@ -290,3 +290,78 @@ def test_manifest_json_still_validates() -> None:
         (ROOT / "media" / "manifests" / "enxertia_por_garfagem.manifest.json").read_text()
     )
     assert m.sha1_local_verified is True
+
+
+def test_assembly_language_normalization_and_regional_conflict() -> None:
+    # Bare primary tag 'pt' safely normalizes to confirmed canonical 'pt-BR' while preserving
+    # detected_source_languages; distinct regional 'pt-PT' is NEVER silently collapsed.
+    w_br = _make_window_pkg(
+        media_id="media_l",
+        title="L1",
+        duration_s=120.0,
+        ev_id="ev_1",
+        start_ms=0,
+        end_ms=10000,
+        vis_obs="First segment",
+        act_id="act_1",
+        act_title="First step",
+    )
+    w_br = w_br.model_copy(
+        update={"source_language": "pt-BR", "available_languages": ["pt-BR", "en"]}
+    )
+    w_bare = _make_window_pkg(
+        media_id="media_l",
+        title="L2",
+        duration_s=120.0,
+        ev_id="ev_2",
+        start_ms=20000,
+        end_ms=30000,
+        vis_obs="Second segment",
+        act_id="act_2",
+        act_title="Second step",
+    )
+    w_bare = w_bare.model_copy(
+        update={"source_language": "pt", "available_languages": ["pt", "en"]}
+    )
+    w_ptpt = _make_window_pkg(
+        media_id="media_l",
+        title="L3",
+        duration_s=120.0,
+        ev_id="ev_3",
+        start_ms=40000,
+        end_ms=50000,
+        vis_obs="Third segment",
+        act_id="act_3",
+        act_title="Third step",
+    )
+    w_ptpt = w_ptpt.model_copy(
+        update={"source_language": "pt-PT", "available_languages": ["pt-PT", "en"]}
+    )
+
+    # Bare 'pt' + 'pt-BR' with canonical='pt-BR' -> ['pt-BR', 'en'], zero lang conflicts.
+    ok_pkg, _ = assemble_window_packages(
+        [
+            WindowExtractionInput("wb", w_br, 0, 55000, "media_l"),
+            WindowExtractionInput("w2", w_bare, 45000, 55000, "media_l"),
+        ],
+        package_id="lang-norm-ok",
+        canonical_source_language="pt-BR",
+    )
+    assert ok_pkg.source_language == "pt-BR"
+    assert ok_pkg.available_languages == ["pt-BR", "en"]
+    assert ok_pkg.assembly_metadata is not None
+    assert ok_pkg.assembly_metadata.detected_source_languages == ["pt-BR", "pt"]
+    assert ok_pkg.conflicts == []
+
+    # 'pt-PT' + 'pt-BR' with canonical='pt-BR' -> preserves BOTH + emits conflict!
+    conflict_pkg, _ = assemble_window_packages(
+        [
+            WindowExtractionInput("wb", w_br, 0, 55000, "media_l"),
+            WindowExtractionInput("w3", w_ptpt, 45000, 55000, "media_l"),
+        ],
+        package_id="lang-conflict",
+        canonical_source_language="pt-BR",
+    )
+    assert "pt-BR" in conflict_pkg.available_languages
+    assert "pt-PT" in conflict_pkg.available_languages
+    assert any("pt-PT" in c.topic for c in conflict_pkg.conflicts)

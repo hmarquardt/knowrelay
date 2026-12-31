@@ -1,0 +1,260 @@
+/**
+ * Canonical TypeScript contracts matching packages/knowrelay_types/contract.d.ts
+ * and schemas/app-contract.v1.schema.json.
+ */
+
+export type EpistemicStatus =
+  | "observed_action"
+  | "spoken_instruction"
+  | "model_inference"
+  | "independently_verified_fact";
+
+export type ReviewStatus =
+  | "unreviewed"
+  | "preliminary_self_review"
+  | "bilingual_reviewed"
+  | "domain_expert_verified";
+
+export type ExcerptType = "verbatim_quotation" | "reconstructed_summary" | "none";
+
+export interface TranslationProvenance {
+  generator_type: "model" | "human";
+  model_id?: string | null;
+  prompt_version?: string | null;
+  created_at: string;
+  review_status: ReviewStatus;
+  reviewer_note?: string | null;
+}
+
+export interface TranslationEntry {
+  language: string;
+  literal_translation: string;
+  technical_meaning: string;
+  visual_context_notes?: string | null;
+  ambiguities: string[];
+  provenance: TranslationProvenance;
+}
+
+export interface LocalizedText {
+  source_language: string;
+  source_text: string;
+  translations: Record<string, TranslationEntry>;
+}
+
+export interface SourceMediaRecord {
+  media_id: string;
+  title: string;
+  creator: string;
+  attribution_text: string;
+  source_url: string;
+  download_url: string;
+  sha256: string;
+  sha1_upstream?: string | null;
+  license_id: string;
+  license_url: string;
+  media_format: string;
+  duration_seconds: number;
+  width?: number | null;
+  height?: number | null;
+  audio_present: boolean;
+  audio_languages_observed: string[];
+  provenance_notes: string;
+  third_party_rights_notes: string;
+}
+
+export interface AtomicClaim {
+  claim_id: string;
+  claim_type: string;
+  statement: LocalizedText;
+  epistemic_status: EpistemicStatus;
+  evidence_ids: string[];
+  verification_source?: string | null;
+  uncertainty_note?: string | null;
+}
+
+export interface SafetyNote {
+  safety_id: string;
+  description: LocalizedText;
+  severity: "caution" | "warning" | "critical";
+  evidence_ids: string[];
+  epistemic_status: EpistemicStatus;
+  verification_source?: string | null;
+}
+
+export interface LanguageOption {
+  code: string;
+  is_source: boolean;
+  display_label: string;
+}
+
+export interface MediaPlayerCue {
+  cue_id: string;
+  media_id: string;
+  start_ms: number;
+  end_ms: number;
+  start_label: string;
+  end_label: string;
+  label: string;
+  epistemic_status: EpistemicStatus;
+  linked_action_ids: string[];
+}
+
+export interface EvidenceExplorerEntry {
+  evidence_id: string;
+  media_id: string;
+  start_ms: number;
+  end_ms: number;
+  timestamp_label: string;
+  modality: "visual" | "audio" | "audiovisual";
+  epistemic_status: EpistemicStatus;
+  excerpt_type: ExcerptType;
+  speaker_label?: string | null;
+  source_excerpt?: string | null;
+  english_gloss?: string | null;
+  visual_observation: string;
+  verification_source?: string | null;
+  linked_action_ids: string[];
+  linked_claim_ids: string[];
+}
+
+export interface ProcedureOutlineItem {
+  stage_id: string;
+  stage_order: number;
+  stage_title: LocalizedText;
+  action_id: string;
+  action_order: number;
+  action_title: LocalizedText;
+  instruction: LocalizedText;
+  epistemic_status: EpistemicStatus;
+  claims: AtomicClaim[];
+  depends_on_action_ids: string[];
+  recovery_target_action_ids: string[];
+  evidence_ids: string[];
+  uncertainty_ids: string[];
+  first_timestamp_ms?: number | null;
+  first_media_id?: string | null;
+}
+
+export interface CoachingCheckpoint {
+  checkpoint_id: string;
+  action_id: string;
+  prompt_text: LocalizedText;
+  completion_cues: string[];
+  status: "pending" | "in_progress" | "completed" | "needs_retry" | "skipped";
+  attempt_count: number;
+  learner_note?: string | null;
+}
+
+export interface CoachingSessionState {
+  session_id: string;
+  package_id: string;
+  active_language: string;
+  current_action_id?: string | null;
+  mode: "guided_review" | "live_coaching";
+  checkpoints: CoachingCheckpoint[];
+  open_uncertainty_ids: string[];
+}
+
+export interface DomainTerm {
+  term_id: string;
+  source_language: string;
+  source_term: string;
+  literal_translation: string;
+  technical_equivalent: string;
+  visual_context?: string | null;
+  evidence_ids: string[];
+  uncertainty_note?: string | null;
+  review_status: ReviewStatus;
+}
+
+export interface UncertaintyItem {
+  uncertainty_id: string;
+  category: string;
+  question: string;
+  why_unresolved: string;
+  related_node_ids: string[];
+  evidence_ids: string[];
+  resolution_status: "unresolved" | "partially_resolved" | "resolved_by_human_expert";
+  resolution_note?: string | null;
+}
+
+export interface ConflictingObservation {
+  conflict_id: string;
+  topic: string;
+  window_a_id: string;
+  window_b_id: string;
+  observation_a: string;
+  observation_b: string;
+  related_node_ids: string[];
+  evidence_ids: string[];
+  resolution_status: "unresolved" | "resolved_by_human_expert";
+  resolution_note?: string | null;
+}
+
+export interface QuarantinedEvidenceRecord {
+  raw_evidence_id: string;
+  start_raw: string;
+  end_raw: string;
+  reason: string;
+  window_id?: string | null;
+  visual_observation?: string | null;
+  source_excerpt?: string | null;
+}
+
+export interface ReviewStatusSummary {
+  overall_status: ReviewStatus;
+  review_record: {
+    status: ReviewStatus;
+    reviewers: string[];
+    last_reviewed_at?: string | null;
+    notes?: string | null;
+  };
+  unresolved_uncertainty_count: number;
+  unresolved_conflict_count: number;
+  quarantined_evidence_count: number;
+  claim_epistemic_counts: Record<string, number>;
+}
+
+export interface AppPackageView {
+  contract_version: "1.0.0";
+  package_id: string;
+  schema_version: "1.0.0" | "1.1.0";
+  title: LocalizedText;
+  description: LocalizedText;
+  source_media: SourceMediaRecord[];
+  languages: LanguageOption[];
+  safety_considerations: SafetyNote[];
+  procedure_outline: ProcedureOutlineItem[];
+  media_cues: MediaPlayerCue[];
+  evidence_explorer: EvidenceExplorerEntry[];
+  glossary: DomainTerm[];
+  uncertainties: UncertaintyItem[];
+  conflicts: ConflictingObservation[];
+  quarantined_evidence: QuarantinedEvidenceRecord[];
+  review_summary: ReviewStatusSummary;
+  initial_coaching_state: CoachingSessionState;
+}
+
+export interface LibraryIndexEntry {
+  package_id: string;
+  schema_version: string;
+  source_kind: "local_phase1_evaluation" | "synthetic_fixture";
+  title: LocalizedText;
+  description: LocalizedText;
+  languages: LanguageOption[];
+  source_media_count: number;
+  action_count: number;
+  evidence_count: number;
+  uncertainty_count: number;
+  conflict_count: number;
+  review_status: ReviewStatus;
+  claim_epistemic_counts: Record<string, number>;
+}
+
+/** Future Phase 3 adapter interface for Gemini Live audiovisual observation. */
+export interface CoachingObserverAdapter {
+  readonly mode: "deterministic_self_report" | "gemini_live";
+  readonly available: boolean;
+  startSession?: (packageId: string, actionId: string) => Promise<void>;
+  stopSession?: () => Promise<void>;
+}

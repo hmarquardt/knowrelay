@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+
+Sitemap: https://knowrelay.elasticbanana.com/sitemap.xml
