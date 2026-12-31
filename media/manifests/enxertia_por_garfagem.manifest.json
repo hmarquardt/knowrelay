@@ -126,6 +126,17 @@
       "duration_seconds": 49.015,
       "sha256": "28f6b52f4120eada4925de8960947808c920d62d4ff6a982e574439dc5a6ce22",
       "committed_to_git": false
+    },
+    {
+      "derivative_id": "representative_clip_01_cropped",
+      "purpose": "Pillarbox-cropped version (480x540 center crop) of the Ingles simples clip for Run 2 visual clarity and FPS=2.0 comparison.",
+      "local_relative_path": "media/derivatives/enxertia_por_garfagem/representative_clip_01_cropped.webm",
+      "ffmpeg_command": "ffmpeg -y -ss 187.000 -i media/raw/enxertia_por_garfagem.webm -t 49.000 -vf crop=480:540:240:0 -c:v libvpx-vp9 -crf 32 -b:v 0 -c:a libopus -b:a 64k media/derivatives/enxertia_por_garfagem/representative_clip_01_cropped.webm",
+      "original_start_ms": 187000,
+      "original_end_ms": 236000,
+      "duration_seconds": 49.015,
+      "sha256": "910dee0ecfc86a8ec0dfa78879aa7a726df379ed8e14708b993589572aaa22cb",
+      "committed_to_git": false
     }
   ],
   "third_party_rights_notes": "CC BY-SA 3.0 declared by uploader Nevinho (Own work). Closing credits reference Colégio Agrícola / Campus Planaltina and Prof. Antônio José Pacheco Leão. Background students visible/audible. Retain attribution and ShareAlike compliance; never impersonate or clone voice.",

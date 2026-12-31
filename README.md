@@ -6,7 +6,7 @@
 
 KnowRelay transforms recorded or live demonstrations of human expertise into structured, evidence-backed, interactive, multilingual apprenticeships. It is an Elastic Banana application built for the **Google DeepMind New Year Virtual Hackathon 2027**.
 
-> **Status (Phase 0 — 2026-12-31):** Local foundation, knowledge schema, media acquisition and direct inspection of the Act II Brazilian grafting video, fail-closed inference budget guard, evaluation harness, and secret scanner are in place. Live Gemini extraction (Phase 0C–0E) is **pending** credential provisioning (`GEMINI_API_KEY`) and owner authorization for a cumulative Phase 0 spending ceiling (recommended `$2.00`). No production deployment, Cloudflare provisioning, DNS change, or analytics registration has occurred.
+> **Status (Phase 0 Complete — 2026-12-31):** Local foundation, knowledge schema (`1.0.0`), Act II media acquisition/inspection, fail-closed inference budget guard, frozen observational reference, deterministic wire DTO compiler, evaluation harness, and secret scanner are complete. Three live `gemini-3.8-flash` extraction runs succeeded on Attempt 1 (total conservative spend `$0.4504` / Dec 31 active rate `$0.2252` under the `$2.00` authorized ceiling), validating core feasibility and uncovering a base-100 `MM:SS` → `ms` timestamp bug on >60s videos (mitigation scoped for Phase 1). No production deployment, Cloudflare provisioning, DNS change, or analytics registration has occurred.
 >
 > **License:** Pending explicit owner selection (do not assume a final software license yet).
 >

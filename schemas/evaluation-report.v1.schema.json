@@ -18,6 +18,13 @@
           "title": "Dependency Dag Valid",
           "type": "boolean"
         },
+        "epistemic_status_counts": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Epistemic Status Counts",
+          "type": "object"
+        },
         "evidence_count": {
           "minimum": 0,
           "title": "Evidence Count",
@@ -122,6 +129,151 @@
       ],
       "title": "EvaluationMetrics",
       "type": "object"
+    },
+    "ReferenceComparisonSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "event_matches": {
+          "items": {
+            "$ref": "#/$defs/ReferenceEventMatch"
+          },
+          "title": "Event Matches",
+          "type": "array"
+        },
+        "event_recall_ratio": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Event Recall Ratio",
+          "type": "number"
+        },
+        "events_evaluated": {
+          "minimum": 0,
+          "title": "Events Evaluated",
+          "type": "integer"
+        },
+        "events_matched": {
+          "minimum": 0,
+          "title": "Events Matched",
+          "type": "integer"
+        },
+        "max_abs_start_error_ms": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Abs Start Error Ms"
+        },
+        "median_abs_start_error_ms": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Median Abs Start Error Ms"
+        },
+        "missing_terms": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Missing Terms",
+          "type": "array"
+        },
+        "reference_id": {
+          "title": "Reference Id",
+          "type": "string"
+        },
+        "reference_type": {
+          "title": "Reference Type",
+          "type": "string"
+        },
+        "term_recall_ratio": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Term Recall Ratio",
+          "type": "number"
+        },
+        "terms_evaluated": {
+          "minimum": 0,
+          "title": "Terms Evaluated",
+          "type": "integer"
+        },
+        "terms_matched": {
+          "minimum": 0,
+          "title": "Terms Matched",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "reference_id",
+        "reference_type",
+        "events_evaluated",
+        "events_matched",
+        "event_recall_ratio",
+        "terms_evaluated",
+        "terms_matched",
+        "term_recall_ratio"
+      ],
+      "title": "ReferenceComparisonSummary",
+      "type": "object"
+    },
+    "ReferenceEventMatch": {
+      "additionalProperties": false,
+      "properties": {
+        "best_evidence_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Best Evidence Id"
+        },
+        "event_id": {
+          "title": "Event Id",
+          "type": "string"
+        },
+        "matched": {
+          "title": "Matched",
+          "type": "boolean"
+        },
+        "matched_keywords": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Matched Keywords",
+          "type": "array"
+        },
+        "start_offset_error_ms": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Start Offset Error Ms"
+        }
+      },
+      "required": [
+        "event_id",
+        "matched"
+      ],
+      "title": "ReferenceEventMatch",
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -149,6 +301,17 @@
     "package_id": {
       "title": "Package Id",
       "type": "string"
+    },
+    "reference_comparison": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ReferenceComparisonSummary"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "rubric_findings": {
       "items": {

@@ -34,6 +34,8 @@ Static 1 FPS baseline:
 
 ## 4. Phase 0 Status
 
-**No paid inference has been executed.** Both blockers are open:
-1. `GEMINI_API_KEY` is unavailable in the local environment.
-2. Owner has not yet authorized the `$2.00` cumulative Phase 0 spending ceiling.
+**Authorized spending ceiling:** `$2.00 USD` (cumulative hard cap, `BudgetGuard`-enforced).
+- **Live requests executed:** `3` (`gemini-3.8-flash`, `0` retries, `0` failed requests).
+- **Cumulative conservative estimated spend (Jan 1, 2027 rate):** **`$0.450420 USD`**.
+- **Cumulative active-rate estimated spend (Dec 31, 2026 rate):** **`$0.225210 USD`**.
+- **Billing confirmation note:** Gemini API `usage_metadata` confirms token counts only; confirm actual billed USD in Google AI Studio / Cloud Billing console.

@@ -162,6 +162,7 @@ def compute_actual_cost_usd(
     output_tokens: int,
     thinking_tokens: int = 0,
 ) -> float:
+    """Compute conservative cost using Jan 1, 2027 standard Paid Tier rates."""
     rate = MODEL_RATES_USD_PER_1M.get(model_id)
     if rate is None:
         raise ValueError(f"Cannot compute cost for unknown model_id '{model_id}'.")
@@ -170,6 +171,25 @@ def compute_actual_cost_usd(
         billable_output / 1_000_000
     ) * rate.output_usd_per_1m
     return round(cost, 6)
+
+
+def compute_active_rate_cost_usd(
+    model_id: str,
+    input_tokens: int,
+    output_tokens: int,
+    thinking_tokens: int = 0,
+) -> float:
+    """Compute Dec 31, 2026 active Paid Tier rate (intro pricing for gemini-3.8-flash)."""
+    if model_id == "gemini-3.8-flash":
+        billable_output = output_tokens + thinking_tokens
+        cost = (input_tokens / 1_000_000) * 0.75 + (billable_output / 1_000_000) * 3.75
+        return round(cost, 6)
+    return compute_actual_cost_usd(
+        model_id=model_id,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        thinking_tokens=thinking_tokens,
+    )
 
 
 class BudgetLedger:

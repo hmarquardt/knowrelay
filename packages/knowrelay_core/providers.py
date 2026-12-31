@@ -17,12 +17,40 @@ from knowrelay_core.budget import (
     MODEL_RATES_USD_PER_1M,
     BudgetGuard,
     CostEstimate,
+    compute_active_rate_cost_usd,
     compute_actual_cost_usd,
     estimate_video_extraction_cost,
 )
-from knowrelay_core.models import KnowledgePackage
+from knowrelay_core.wire import ExtractedDraftPackage
 
-LIVE_MODEL_CANDIDATES = ("gemini-3.8-live", "gemini-4-live")
+LIVE_MODEL_CANDIDATES = (
+    "gemini-live-1",
+    "gemini-live-duplex-1",
+    "gemini-3.8-live",
+    "gemini-4-live",
+)
+
+
+def load_local_env(root: Path) -> list[str]:
+    """Load key-value pairs from git-ignored `.env` strictly when unset or blank.
+
+    Returns only loaded variable names — never values.
+    """
+    env_path = root / ".env"
+    if not env_path.is_file():
+        return []
+    loaded: list[str] = []
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip().removeprefix("export ").strip()
+        val = val.strip().strip('"').strip("'")
+        if key and val and not os.environ.get(key, "").strip():
+            os.environ[key] = val
+            loaded.append(key)
+    return loaded
 
 
 @dataclass(frozen=True)
@@ -56,14 +84,18 @@ class LiveSessionCapability:
 
 
 @dataclass(frozen=True)
-class ExtractionResult:
-    package: KnowledgePackage
+class WireExtractionResult:
+    draft: ExtractedDraftPackage
+    raw_wire_json: str
     model_id: str
     input_tokens: int
     output_tokens: int
     thinking_tokens: int
-    cost_usd: float
+    conservative_cost_usd: float
+    active_rate_cost_usd: float
     latency_ms: int
+    attempts: int
+    usage_metadata_raw: dict[str, object]
 
 
 class InferenceProvider(Protocol):
@@ -78,11 +110,12 @@ class InferenceProvider(Protocol):
         model_id: str,
         media_resolution: Literal["low", "high"] = "high",
         fps: float = 1.0,
+        expected_output_tokens: int = 8000,
     ) -> CostEstimate: ...
 
     def supports_live_sessions(self) -> LiveSessionCapability: ...
 
-    def extract_knowledge_package(
+    def extract_draft_package(
         self,
         *,
         video_path: Path,
@@ -94,9 +127,10 @@ class InferenceProvider(Protocol):
         duration_seconds: float,
         budget_guard: BudgetGuard,
         run_id: str,
-        timeout_seconds: float = 180.0,
-        max_retries: int = 2,
-    ) -> ExtractionResult: ...
+        max_output_tokens: int = 16384,
+        timeout_seconds: float = 240.0,
+        max_retries: int = 1,
+    ) -> WireExtractionResult: ...
 
 
 class GeminiDirectProvider:
@@ -114,12 +148,14 @@ class GeminiDirectProvider:
         model_id: str,
         media_resolution: Literal["low", "high"] = "high",
         fps: float = 1.0,
+        expected_output_tokens: int = 8000,
     ) -> CostEstimate:
         return estimate_video_extraction_cost(
             duration_seconds=duration_seconds,
             model_id=model_id,
             media_resolution=media_resolution,
             fps=fps,
+            expected_output_tokens=expected_output_tokens,
         )
 
     def supports_live_sessions(self) -> LiveSessionCapability:
@@ -129,7 +165,7 @@ class GeminiDirectProvider:
             notes="Planned for Phase 3 (Act III interactive coaching via native Gemini Live API).",
         )
 
-    def extract_knowledge_package(
+    def extract_draft_package(
         self,
         *,
         video_path: Path,
@@ -141,14 +177,16 @@ class GeminiDirectProvider:
         duration_seconds: float,
         budget_guard: BudgetGuard,
         run_id: str,
-        timeout_seconds: float = 180.0,
-        max_retries: int = 2,
-    ) -> ExtractionResult:
+        max_output_tokens: int = 16384,
+        timeout_seconds: float = 240.0,
+        max_retries: int = 1,
+    ) -> WireExtractionResult:
         estimate = self.estimate_cost(
             duration_seconds=duration_seconds,
             model_id=model_id,
             media_resolution=media_resolution,
             fps=fps,
+            expected_output_tokens=max_output_tokens,
         )
         budget_guard.check_preflight(estimate.total_estimated_cost_usd)
 
@@ -174,7 +212,6 @@ class GeminiDirectProvider:
                 file=str(video_path),
                 config=types.UploadFileConfig(mime_type=mime_type),
             )
-            # Poll until the video finishes processing.
             while (
                 getattr(uploaded_file, "state", None)
                 and uploaded_file.state.name == "PROCESSING"
@@ -187,6 +224,13 @@ class GeminiDirectProvider:
             if getattr(uploaded_file, "state", None) and uploaded_file.state.name == "FAILED":
                 raise RuntimeError("Gemini Files API failed to process uploaded video.")
 
+            video_part = types.Part(
+                file_data=types.FileData(
+                    file_uri=uploaded_file.uri,
+                    mime_type=uploaded_file.mime_type or mime_type,
+                ),
+                video_metadata=types.VideoMetadata(fps=fps),
+            )
             res_enum = (
                 types.MediaResolution.MEDIA_RESOLUTION_LOW
                 if media_resolution == "low"
@@ -194,59 +238,97 @@ class GeminiDirectProvider:
             )
             config = types.GenerateContentConfig(
                 response_mime_type="application/json",
-                response_schema=KnowledgePackage,
+                response_schema=ExtractedDraftPackage,
                 media_resolution=res_enum,
+                max_output_tokens=max_output_tokens,
             )
 
             last_exc: Exception | None = None
             response: Any = None
+            attempts = 0
+            total_in = 0
+            total_out = 0
+            total_think = 0
+            total_cons_cost = 0.0
+            total_active_cost = 0.0
+            usage_raw: dict[str, object] = {}
+
             for attempt in range(max_retries + 1):
+                budget_guard.check_preflight(estimate.total_estimated_cost_usd)
+                attempts = attempt + 1
                 try:
                     response = client.models.generate_content(
                         model=model_id,
-                        contents=[uploaded_file, prompt],
+                        contents=[video_part, prompt],
                         config=config,
                     )
+                    usage = getattr(response, "usage_metadata", None)
+                    in_tok = int(getattr(usage, "prompt_token_count", 0) or 0)
+                    out_tok = int(getattr(usage, "candidates_token_count", 0) or 0)
+                    think_tok = int(getattr(usage, "thoughts_token_count", 0) or 0)
+                    cons_cost = compute_actual_cost_usd(model_id, in_tok, out_tok, think_tok)
+                    active_cost = compute_active_rate_cost_usd(
+                        model_id, in_tok, out_tok, think_tok
+                    )
+                    total_in += in_tok
+                    total_out += out_tok
+                    total_think += think_tok
+                    total_cons_cost = round(total_cons_cost + cons_cost, 6)
+                    total_active_cost = round(total_active_cost + active_cost, 6)
+                    usage_raw = {
+                        "prompt_token_count": in_tok,
+                        "candidates_token_count": out_tok,
+                        "thoughts_token_count": think_tok,
+                        "total_token_count": int(getattr(usage, "total_token_count", 0) or 0),
+                    }
+                    budget_guard.ledger.record(
+                        run_id=f"{run_id}-try{attempts}",
+                        model_id=model_id,
+                        input_tokens=in_tok,
+                        output_tokens=out_tok,
+                        thinking_tokens=think_tok,
+                        cost_usd=cons_cost,
+                        note=(
+                            f"clip={video_path.name} fps={fps} res={media_resolution} "
+                            f"active_rate_usd={active_cost:.6f}"
+                        ),
+                    )
                     break
-                except Exception as exc:  # bounded retry on transient API errors
+                except Exception as exc:
                     last_exc = exc
+                    # Record failed post-submission attempt conservatively so retries
+                    # can never silently bypass the hard spending ceiling.
+                    budget_guard.ledger.record(
+                        run_id=f"{run_id}-try{attempts}-failed",
+                        model_id=model_id,
+                        input_tokens=0,
+                        output_tokens=0,
+                        thinking_tokens=0,
+                        cost_usd=estimate.total_estimated_cost_usd,
+                        note=f"FAILED_CONSERVATIVE_RESERVE error_type={type(exc).__name__}",
+                    )
                     if attempt >= max_retries:
                         raise
-                    time.sleep(1.5 * (2**attempt))
+                    time.sleep(2.0 * (2**attempt))
 
             if response is None:
                 raise RuntimeError(f"Gemini extraction returned no response: {last_exc}")
 
             latency_ms = int((time.monotonic() - started) * 1000)
-            usage = getattr(response, "usage_metadata", None)
-            input_tokens = int(getattr(usage, "prompt_token_count", 0) or 0)
-            output_tokens = int(getattr(usage, "candidates_token_count", 0) or 0)
-            thinking_tokens = int(getattr(usage, "thoughts_token_count", 0) or 0)
-            cost_usd = compute_actual_cost_usd(
+            raw_text = response.text or ""
+            draft = ExtractedDraftPackage.model_validate_json(raw_text)
+            return WireExtractionResult(
+                draft=draft,
+                raw_wire_json=raw_text,
                 model_id=model_id,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                thinking_tokens=thinking_tokens,
-            )
-            budget_guard.ledger.record(
-                run_id=run_id,
-                model_id=model_id,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                thinking_tokens=thinking_tokens,
-                cost_usd=cost_usd,
-                note=f"clip={video_path.name}",
-            )
-
-            package = KnowledgePackage.model_validate_json(response.text)
-            return ExtractionResult(
-                package=package,
-                model_id=model_id,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                thinking_tokens=thinking_tokens,
-                cost_usd=cost_usd,
+                input_tokens=total_in,
+                output_tokens=total_out,
+                thinking_tokens=total_think,
+                conservative_cost_usd=total_cons_cost,
+                active_rate_cost_usd=total_active_cost,
                 latency_ms=latency_ms,
+                attempts=attempts,
+                usage_metadata_raw=usage_raw,
             )
         finally:
             if uploaded_file is not None and getattr(uploaded_file, "name", None):
@@ -284,6 +366,7 @@ class OpenRouterProvider:
         model_id: str,
         media_resolution: Literal["low", "high"] = "high",
         fps: float = 1.0,
+        expected_output_tokens: int = 8000,
     ) -> CostEstimate:
         base_id = model_id.removeprefix("google/")
         return estimate_video_extraction_cost(
@@ -291,6 +374,7 @@ class OpenRouterProvider:
             model_id=base_id,
             media_resolution=media_resolution,
             fps=fps,
+            expected_output_tokens=expected_output_tokens,
         )
 
     def supports_live_sessions(self) -> LiveSessionCapability:
@@ -303,7 +387,7 @@ class OpenRouterProvider:
             ),
         )
 
-    def extract_knowledge_package(self, **kwargs: Any) -> ExtractionResult:
+    def extract_draft_package(self, **kwargs: Any) -> WireExtractionResult:
         raise NotImplementedError(
             "OpenRouter video extraction is deferred and subject to hackathon eligibility review. "
             "Use GeminiDirectProvider for Phase 0."

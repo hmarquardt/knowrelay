@@ -22,10 +22,11 @@ def test_grafting_manifest_valid_and_uncommitted_derivatives() -> None:
     assert manifest.inspection_findings is not None
     assert manifest.inspection_findings.audio_present is True
     assert "pt-BR" in manifest.inspection_findings.spoken_language_observed
-    assert len(manifest.derivatives) == 1
-    assert manifest.derivatives[0].committed_to_git is False
-    assert manifest.derivatives[0].original_start_ms == 187000
-    assert manifest.derivatives[0].original_end_ms == 236000
+    assert len(manifest.derivatives) == 2
+    for deriv in manifest.derivatives:
+        assert deriv.committed_to_git is False
+        assert deriv.original_start_ms == 187000
+        assert deriv.original_end_ms == 236000
 
     schema = json.loads((ROOT / "schemas" / "media-manifest.v1.schema.json").read_text())
     jsonschema.validate(instance=manifest.model_dump(mode="json"), schema=schema)

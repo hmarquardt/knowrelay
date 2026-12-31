@@ -119,6 +119,7 @@ def extract_clip(
     out_path: Path,
     start_seconds: float,
     end_seconds: float,
+    crop: str | None = None,
 ) -> tuple[str, str]:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     duration = round(end_seconds - start_seconds, 3)
@@ -131,18 +132,24 @@ def extract_clip(
         str(video_path),
         "-t",
         f"{duration:.3f}",
-        "-c:v",
-        "libvpx-vp9",
-        "-crf",
-        "32",
-        "-b:v",
-        "0",
-        "-c:a",
-        "libopus",
-        "-b:a",
-        "64k",
-        str(out_path),
     ]
+    if crop:
+        cmd.extend(["-vf", f"crop={crop}"])
+    cmd.extend(
+        [
+            "-c:v",
+            "libvpx-vp9",
+            "-crf",
+            "32",
+            "-b:v",
+            "0",
+            "-c:a",
+            "libopus",
+            "-b:a",
+            "64k",
+            str(out_path),
+        ]
+    )
     subprocess.run(cmd, check=True, capture_output=True, text=True)
     _, sha256 = compute_hashes(out_path)
     return " ".join(cmd).replace(str(ROOT) + "/", ""), sha256
@@ -157,6 +164,12 @@ def main() -> int:
     parser.add_argument("--clip-start", type=float, default=None)
     parser.add_argument("--clip-end", type=float, default=None)
     parser.add_argument("--clip-output", type=Path, default=None)
+    parser.add_argument(
+        "--crop",
+        type=str,
+        default=None,
+        help="Optional ffmpeg crop geometry w:h:x:y (e.g. 480:540:240:0).",
+    )
     parser.add_argument("--skip-download", action="store_true")
     args = parser.parse_args()
 
@@ -200,7 +213,13 @@ def main() -> int:
 
     if args.clip_start is not None and args.clip_end is not None and args.clip_output:
         clip_path = args.clip_output.resolve()
-        cmd_str, clip_sha256 = extract_clip(dest, clip_path, args.clip_start, args.clip_end)
+        cmd_str, clip_sha256 = extract_clip(
+            dest,
+            clip_path,
+            args.clip_start,
+            args.clip_end,
+            crop=args.crop,
+        )
         clip_probe = summarize_ffprobe(run_ffprobe(clip_path))
         result["clip"] = {
             "local_relative_path": rel_to_root(clip_path),

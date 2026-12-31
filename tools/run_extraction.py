@@ -1,4 +1,8 @@
-"""Fail-closed extraction CLI and dry-run cost estimator for KnowRelay."""
+"""Fail-closed extraction CLI and dry-run cost estimator for KnowRelay.
+
+IMPORTANT: Never reads or injects evaluation/frozen_observational_reference.v1.json
+into extraction prompts.
+"""
 
 from __future__ import annotations
 
@@ -6,8 +10,10 @@ import argparse
 import json
 import sys
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
+import jsonschema
 from knowrelay_core.budget import (
     MODEL_RATES_USD_PER_1M,
     AuthorizationRequiredError,
@@ -16,34 +22,59 @@ from knowrelay_core.budget import (
     BudgetLedger,
 )
 from knowrelay_core.manifest import MediaManifest
-from knowrelay_core.providers import GeminiDirectProvider, check_credential_readiness
+from knowrelay_core.models import InferenceRunProvenance
+from knowrelay_core.providers import (
+    GeminiDirectProvider,
+    check_credential_readiness,
+    load_local_env,
+)
+from knowrelay_core.wire import compile_draft_to_knowledge_package
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_LEDGER = ROOT / "reports" / "local" / "budget-ledger.json"
+PROMPT_VERSION = "phase0-extract-v2"
 
 EXTRACTION_PROMPT_TEMPLATE = """You are KnowRelay's multimodal procedural knowledge extractor.
 
-Analyze the attached demonstration video carefully. Output a strict JSON object conforming
-to KnowRelay KnowledgePackage schema_version "1.0.0".
+Analyze the attached demonstration video (both visual frames and audio speech) carefully.
+Output a strict JSON object matching the provided schema.
 
-Mandatory rules:
-1. Keep source-language ({source_language}) text verbatim/side-by-side with target
-   ({target_language}) translations on the SAME stable node IDs (stage_id, action_id,
-   term_id, evidence_id, uncertainty_id). Do NOT duplicate the procedural graph per language.
-2. Separate literal translation, technical meaning, visual context notes, and ambiguities.
-3. Label epistemic_status honestly on every action and evidence item:
-   - "observed_action" (directly visible)
-   - "spoken_instruction" (directly audible)
-   - "model_inference" (inferred tacit knowledge or causal link)
-   - "independently_verified_fact" (ONLY if supported by an external verification_source)
-4. NEVER fabricate quotations, expert testimony, or unspoken details.
-5. Leave unanswered or ambiguous questions explicitly in `uncertainties` with
-   resolution_status = "unresolved".
-6. Record exact millisecond timestamps relative to the clip/video provided.
+Mandatory fidelity rules:
+1. Shared multilingual node IDs: Keep source-language ({source_language}) text side by side
+   with English ({target_language}) literal AND technical interpretations on EVERY stage,
+   action, condition, decision branch, and error recovery node.
+   - Use short lowercase snake_case IDs (e.g., stage_01_ingles_simples, act_01_cut, ev_01_cut).
+   - Ensure every action's `stage_id` matches a stage's `stage_id`, and every `evidence_ids`,
+     `uncertainty_ids`, `depends_on_action_id`, and `related_node_ids` reference actually exists.
+2. Source-language preservation: Record verbatim {source_language} spoken excerpts in
+   `source_excerpt` ONLY when clearly audible. If audio is indistinct or overlapped, set
+   `source_excerpt` to null or note ambiguity explicitly in `uncertainties`. NEVER fabricate
+   quotations or put words in the instructor's mouth.
+3. Literal vs technical translation: Explicitly separate `english_literal` (close phrasing),
+   `english_technical` (accurate horticultural/domain meaning), `visual_context_notes` (what the
+   camera actually shows), and `ambiguities`.
+4. Epistemic honesty: Classify every action and evidence item accurately:
+   - "observed_action": directly visible on screen
+   - "spoken_instruction": directly stated in audio
+   - "model_inference": inferred tacit detail, rationale, or causal link not explicitly stated
+   - Do NOT use "independently_verified_fact" (no external verification source is attached).
+5. Capture procedural structure thoroughly:
+   - Identify every distinct grafting technique shown in the attached clip/video, its
+     distinguishing cut geometry, tool use, decision rationale, alternatives, and Q&A.
+   - Capture observable starting/completion conditions, dependencies, and common errors or
+     recovery/prevention advice when actually supported by the footage.
+   - Record key {source_language} domain terms in `terminology` with literal and technical
+     English equivalents and visual context.
+6. Explicit uncertainty: Record fast/occluded cuts, low visual detail, overlapping student speech,
+   unspoken tacit angles/pressure/dimensions, and unanswered questions in `uncertainties`.
+7. Timestamps: Record exact `start_ms` and `end_ms` in milliseconds relative to the START of the
+   attached video file (0 = beginning of the attached video).
 """
 
 
 def main() -> int:
+    load_local_env(ROOT)
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, required=True)
     group = parser.add_mutually_exclusive_group(required=True)
@@ -56,6 +87,7 @@ def main() -> int:
     )
     parser.add_argument("--media-resolution", default="high", choices=["low", "high"])
     parser.add_argument("--fps", type=float, default=1.0)
+    parser.add_argument("--max-output-tokens", type=int, default=16384)
     parser.add_argument("--source-language", default="pt-BR")
     parser.add_argument("--target-language", default="en")
     parser.add_argument("--dry-run", action="store_true")
@@ -65,13 +97,17 @@ def main() -> int:
         default=0.0,
         help="Explicit authorized cumulative spending ceiling in USD (fail-closed default 0.0).",
     )
-    parser.add_argument("--max-requests", type=int, default=3)
+    parser.add_argument("--max-requests", type=int, default=6)
+    parser.add_argument("--max-retries", type=int, default=1)
     parser.add_argument("--ledger", type=Path, default=DEFAULT_LEDGER)
-    parser.add_argument("--output", type=Path, default=None)
+    parser.add_argument("--output-prefix", type=Path, default=None)
+    parser.add_argument("--package-id", type=str, default=None)
     args = parser.parse_args()
 
     manifest = MediaManifest.model_validate_json(args.manifest.read_text(encoding="utf-8"))
 
+    clip_offset_ms = 0
+    derivative_clip_id: str | None = None
     if args.full_video:
         if not manifest.local_relative_path or not manifest.duration_seconds:
             raise SystemExit("Manifest does not reference a downloaded local full video.")
@@ -89,6 +125,8 @@ def main() -> int:
         deriv = matches[0]
         target_path = ROOT / deriv.local_relative_path
         duration_seconds = deriv.duration_seconds
+        clip_offset_ms = deriv.original_start_ms
+        derivative_clip_id = deriv.derivative_id
         target_label = f"clip:{deriv.derivative_id}"
         mime_type = "video/webm" if target_path.suffix == ".webm" else "video/mp4"
 
@@ -98,6 +136,7 @@ def main() -> int:
         model_id=args.model,
         media_resolution=args.media_resolution,
         fps=args.fps,
+        expected_output_tokens=args.max_output_tokens,
     )
     creds = check_credential_readiness()
     ledger = BudgetLedger(args.ledger)
@@ -105,6 +144,7 @@ def main() -> int:
     summary = {
         "mode": "dry_run" if args.dry_run else "live",
         "target": target_label,
+        "clip_offset_ms": clip_offset_ms,
         "local_file_exists": target_path.is_file(),
         "credential_readiness": {
             "gemini_api_key_available": creds.gemini_api_key_available,
@@ -116,11 +156,11 @@ def main() -> int:
             "current_cumulative_spend_usd": ledger.cumulative_spend_usd,
             "current_request_count": ledger.request_count,
             "max_requests": args.max_requests,
-            "fits_under_recommended_2usd_ceiling": (
-                ledger.cumulative_spend_usd + estimate.total_estimated_cost_usd <= 2.00
+            "projected_cumulative_spend_usd": round(
+                ledger.cumulative_spend_usd + estimate.total_estimated_cost_usd, 6
             ),
         },
-        "cost_estimate": estimate.to_dict(),
+        "cost_estimate_conservative_worst_case_output": estimate.to_dict(),
     }
 
     if args.dry_run:
@@ -155,7 +195,7 @@ def main() -> int:
         source_language=args.source_language,
         target_language=args.target_language,
     )
-    result = provider.extract_knowledge_package(
+    result = provider.extract_draft_package(
         video_path=target_path,
         mime_type=mime_type,
         prompt=prompt,
@@ -165,22 +205,82 @@ def main() -> int:
         duration_seconds=duration_seconds,
         budget_guard=guard,
         run_id=run_id,
+        max_output_tokens=args.max_output_tokens,
+        max_retries=args.max_retries,
     )
 
-    out_path = args.output or (ROOT / "reports" / "local" / f"{run_id}.package.json")
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(result.package.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    run_prov = InferenceRunProvenance(
+        run_id=run_id,
+        provider="gemini_direct",
+        model_id=result.model_id,
+        prompt_version=PROMPT_VERSION,
+        video_fps=args.fps,
+        media_resolution=args.media_resolution,
+        input_tokens=result.input_tokens,
+        output_tokens=result.output_tokens,
+        thinking_tokens=result.thinking_tokens,
+        estimated_cost_usd=result.conservative_cost_usd,
+        latency_ms=result.latency_ms,
+        timestamp_utc=datetime.now(timezone.utc).isoformat(),
+        verified_against_ground_truth=False,
+    )
+    pkg_id = args.package_id or f"{manifest.asset_id}-{derivative_clip_id or 'full'}-{run_id}"
+    pkg, audit = compile_draft_to_knowledge_package(
+        result.draft,
+        manifest,
+        run_prov,
+        package_id=pkg_id,
+        clip_offset_ms=clip_offset_ms,
+        derivative_clip_id=derivative_clip_id,
+        source_language_override=args.source_language,
+        target_language_override=args.target_language,
+    )
+
+    # Validate compiled output against exported Draft 2020-12 JSON Schema.
+    schema = json.loads(
+        (ROOT / "schemas" / "knowledge-package.v1.schema.json").read_text(encoding="utf-8")
+    )
+    jsonschema.validate(instance=pkg.model_dump(mode="json"), schema=schema)
+
+    prefix = args.output_prefix or (ROOT / "reports" / "local" / run_id)
+    prefix.parent.mkdir(parents=True, exist_ok=True)
+    raw_path = Path(f"{prefix}.raw.json")
+    pkg_path = Path(f"{prefix}.package.json")
+    audit_path = Path(f"{prefix}.audit.json")
+    raw_path.write_text(result.raw_wire_json + "\n", encoding="utf-8")
+    pkg_path.write_text(pkg.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    audit_path.write_text(audit.model_dump_json(indent=2) + "\n", encoding="utf-8")
+
     print(
         json.dumps(
             {
                 "run_id": run_id,
-                "output": str(out_path),
+                "target": target_label,
+                "clip_offset_ms": clip_offset_ms,
                 "model_id": result.model_id,
-                "input_tokens": result.input_tokens,
-                "output_tokens": result.output_tokens,
-                "thinking_tokens": result.thinking_tokens,
-                "cost_usd": result.cost_usd,
+                "fps": args.fps,
+                "media_resolution": args.media_resolution,
+                "attempts": result.attempts,
+                "usage_metadata": result.usage_metadata_raw,
+                "conservative_cost_usd_jan2027_rate": result.conservative_cost_usd,
+                "active_rate_cost_usd_dec2026_rate": result.active_rate_cost_usd,
+                "cumulative_conservative_spend_usd": ledger.cumulative_spend_usd,
+                "cumulative_requests": ledger.request_count,
                 "latency_ms": result.latency_ms,
+                "stages": len(pkg.stages),
+                "actions": len(pkg.actions),
+                "evidence": len(pkg.evidence),
+                "terminology": len(pkg.terminology),
+                "uncertainties": len(pkg.uncertainties),
+                "audit_dropped_refs": len(audit.dropped_references),
+                "audit_clamped_timestamps": len(audit.clamped_timestamps),
+                "audit_downgraded_claims": len(audit.downgraded_verified_claims),
+                "audit_broken_cycles": len(audit.broken_dependency_cycles),
+                "outputs": {
+                    "raw": str(raw_path),
+                    "package": str(pkg_path),
+                    "audit": str(audit_path),
+                },
             },
             indent=2,
         )

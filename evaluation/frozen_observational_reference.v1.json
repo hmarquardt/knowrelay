@@ -1,0 +1,96 @@
+{
+  "schema_version": "1.0.0",
+  "reference_id": "frozen_observational_reference_enxertia_187s_248s",
+  "asset_id": "enxertia_por_garfagem",
+  "frozen_at_utc": "2026-12-31T21:06:30Z",
+  "reference_type": "preliminary_observational_reference",
+  "independently_validated_ground_truth": false,
+  "exclude_from_extraction_prompt": true,
+  "source_window_ms": {
+    "start_ms": 187000,
+    "end_ms": 248815
+  },
+  "provenance_note": "Frozen from direct non-expert inline multimodal inspection (frames + audio) of media/raw/enxertia_por_garfagem.webm prior to ANY live Gemini API extraction call. Not independently validated horticultural ground truth or bilingual expert verification.",
+  "observed_events": [
+    {
+      "event_id": "obs_01_transition_and_title",
+      "start_ms": 187000,
+      "end_ms": 195000,
+      "description": "Transition from fenda vazia; on-screen title card reads 'Inglês simples'; instructor makes an angled cut on the rootstock stem.",
+      "match_keywords": ["fenda vazia", "inglês simples", "ingles simples", "angled", "bisel", "cut", "corte"]
+    },
+    {
+      "event_id": "obs_02_scion_mating",
+      "start_ms": 196000,
+      "end_ms": 198000,
+      "description": "Instructor aligns and joins the angled cut of the scion onto the rootstock stem.",
+      "match_keywords": ["encosta", "scion", "garfo", "rootstock", "porta-enxerto", "join", "align", "mate", "unir", "junt"]
+    },
+    {
+      "event_id": "obs_03_yield_rationale",
+      "start_ms": 200000,
+      "end_ms": 204000,
+      "description": "Instructor explains why inglês simples is the most widely used technique: yield/efficiency and good grafting take/success rate.",
+      "match_keywords": ["rendimento", "pegamento", "mais usada", "most used", "yield", "efficiency", "success", "take rate", "rápido", "rapido", "fast"]
+    },
+    {
+      "event_id": "obs_04_wrap_and_bark_alignment",
+      "start_ms": 204000,
+      "end_ms": 213000,
+      "description": "Instructor wraps the union with thin transparent grafting tape (fitilho) and states bark layers must coincide for sap transfer.",
+      "match_keywords": ["fitilho", "casca", "seiva", "coincidir", "bark", "sap", "cambium", "wrap", "amarr", "tie", "tape"]
+    },
+    {
+      "event_id": "obs_05_student_fragility_qa",
+      "start_ms": 214000,
+      "end_ms": 223000,
+      "description": "Student raises a fragility concern when pulling/removing compared to enclosed cut; instructor disagrees and affirms grafting success.",
+      "match_keywords": ["frágil", "fragil", "fragile", "weak", "arrancar", "pull", "preso", "seguro", "secure", "student", "aluno", "fica não", "fica nao"]
+    },
+    {
+      "event_id": "obs_06_humidity_bag_warning",
+      "start_ms": 225000,
+      "end_ms": 235000,
+      "description": "Instructor places a small clear plastic humidity bag (saquinho de dindin) over the scion and warns not to tie it too tightly at the tip so new shoots have clearance.",
+      "match_keywords": ["dindin", "saquinho", "saco", "bag", "sleeve", "folga", "apertado", "tight", "slack", "brotação", "brotacao", "sprout", "shoot", "ponta", "tip"]
+    },
+    {
+      "event_id": "obs_07_closing_credits",
+      "start_ms": 236000,
+      "end_ms": 248815,
+      "description": "Closing green credit card: Colégio Agrícola, Campus Planaltina, Disciplina: Fruticultura, Segundo semestre de 2012, Turma APA3, Prof. Antônio José Pacheco Leão.",
+      "match_keywords": ["colégio agrícola", "planaltina", "fruticultura", "apa3", "antônio josé", "credit", "2012"],
+      "applies_to_full_video_only": true
+    }
+  ],
+  "observed_terms_pt_br": [
+    "inglês simples",
+    "fenda vazia",
+    "fitilho",
+    "casca",
+    "seiva",
+    "saquinho de dindin",
+    "brotação",
+    "índice de pegamento"
+  ],
+  "observed_tools_and_materials": [
+    "rootstock stem (potted seedling)",
+    "scion stem",
+    "grafting knife / sharp blade",
+    "thin transparent grafting tape (fitilho)",
+    "clear plastic humidity bag (saquinho de dindin)"
+  ],
+  "observed_visual_and_audio_risks": [
+    "Portrait phone footage pillarboxed inside 960x540 16:9 canvas reducing active stem resolution.",
+    "Fast angled cut and mating around 03:12–03:17 (1–2s duration) risk being missed at 1 FPS.",
+    "Fingers momentarily obscure the cut seam during wrapping (03:24–03:33).",
+    "Overlapping off-camera student speech around 03:17–03:20 and 03:34–03:44."
+  ],
+  "observed_credit_metadata": {
+    "institution": "Colégio Agrícola / Campus Planaltina",
+    "course": "Fruticultura",
+    "term": "Segundo semestre de 2012",
+    "cohort": "Turma APA3",
+    "instructor": "Prof. Antônio José Pacheco Leão"
+  }
+}
