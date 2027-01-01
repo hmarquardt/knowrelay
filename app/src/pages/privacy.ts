@@ -26,7 +26,7 @@ export function renderPrivacy(root: HTMLElement): void {
           </p>
           <ul>
             <li><span class="mono">openid</span> — your stable Google account identifier (<span class="mono">sub</span>), used as your permanent account key so email changes do not lose your data.</li>
-            <li><span class="mono">email</span> — displayed for account identification and owner-only support.</li>
+            <li><span class="mono">email</span> — displayed for account identification and account support.</li>
             <li><span class="mono">profile</span> — your display name and profile picture shown in the signed-in header.</li>
           </ul>
           <p>

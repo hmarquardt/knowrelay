@@ -68,7 +68,7 @@ export function renderMethodology(root: HTMLElement): void {
             <li><strong>All published extractions are preliminary and unreviewed:</strong> Independent bilingual and domain-expert verification has not yet been completed.</li>
             <li><strong>Approximate observation intervals:</strong> Timestamp links guide learners near the relevant moment; rapid hand motions or frame sampling can shift boundaries by several seconds.</li>
             <li><strong>No invented cultural knowledge:</strong> For non-verbal or undetermined-language recordings such as Act I Pottery, KnowRelay records visual observations only and leaves meaning open.</li>
-            <li><strong>Advisory live coaching:</strong> Optional Gemini Live camera coaching is owner-gated and strictly advisory — learners always confirm step completion themselves.</li>
+            <li><strong>Advisory live coaching:</strong> Optional Gemini Live camera coaching requires Google sign-in and available personal/shared inference credits, and is strictly advisory — learners always confirm step completion themselves.</li>
           </ul>
 
           <p>

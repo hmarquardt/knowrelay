@@ -194,7 +194,7 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
       if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
         titleEl.textContent = res.status === 401 ? "Access required to review draft" : "Draft not found";
-        descEl.textContent = err.message || "Unlock KnowRelay with your access code on the Add a Video page to review this draft.";
+        descEl.textContent = err.message || "Sign in with Google on the Add a Video page to review this private draft.";
         shellEl.innerHTML = `
           <div class="section-tight">
             <div class="notice notice-danger" role="alert"><p>${escapeHtml(descEl.textContent)}</p></div>
