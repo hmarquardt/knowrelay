@@ -9,6 +9,7 @@ from pathlib import Path
 
 from knowrelay_core.app_contract import AppPackageView
 from knowrelay_core.evaluation import EvaluationReport
+from knowrelay_core.live_coaching import LiveObservation
 from knowrelay_core.manifest import MediaManifest
 from knowrelay_core.models import KnowledgePackage
 
@@ -20,6 +21,7 @@ SCHEMA_TARGETS = {
     "media-manifest.v1.schema.json": MediaManifest,
     "evaluation-report.v1.schema.json": EvaluationReport,
     "app-contract.v1.schema.json": AppPackageView,
+    "live-observation.v1.schema.json": LiveObservation,
 }
 
 

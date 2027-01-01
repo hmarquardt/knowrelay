@@ -22,6 +22,10 @@ LOCAL_PACKAGES: list[tuple[str, Path]] = [
         ROOT / "reports" / "local" / "phase2" / "graft_full_seg_v2.package.json",
     ),
     ("origami-p1-multivideo", ROOT / "reports" / "local" / "phase1" / "origami_mv.package.json"),
+    (
+        "origami-p3-part1-full",
+        ROOT / "reports" / "local" / "phase3" / "origami_part1_full.package.json",
+    ),
 ]
 
 

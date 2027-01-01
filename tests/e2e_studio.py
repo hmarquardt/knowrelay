@@ -25,7 +25,7 @@ from playwright.sync_api import Page, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_DIR = ROOT / "app"
-SCREENSHOT_DIR = ROOT / "reports" / "local" / "phase2" / "screenshots"
+SCREENSHOT_DIR = ROOT / "reports" / "local" / "phase3" / "screenshots"
 BASE_URL = "http://127.0.0.1:4173"
 
 
@@ -277,13 +277,21 @@ def run_checks() -> dict[str, object]:
             p2_actual = wait_for_video_seek(page, "#source-video", p2_expected, tol_s=2.0)
             checks.append(f"origami_multivideo_switch_and_seek_ok({p2_actual:.1f}s~{p2_expected}s)")
 
-            # 6. Practice Mode — Origami deterministic learning, persistence, retry & backtrack
-            page.goto(f"{BASE_URL}/learn/origami-p1-multivideo/", wait_until="networkidle")
+            # 6. Practice Mode — Phase 3 full Part 1 workspace & deterministic controls
+            page.goto(f"{BASE_URL}/learn/origami-p3-part1-full/", wait_until="networkidle")
             page.wait_for_selector("#step-card")
-            assert_no_horizontal_overflow(page, "learn-origami@1440")
+            assert_no_horizontal_overflow(page, "learn-origami-p3@1440")
             learn_text = page.locator("#main").inner_text()
-            assert "No camera or Gemini Live coaching active" in learn_text
-            assert "02:05–11:55" in learn_text
+            assert "Hexagonal Ring Coaching Unit" in learn_text
+            assert "Live Coach: Off" in learn_text
+            assert "Learner Confirmed" in learn_text
+            # Verify empty owner token fails closed without camera prompt or network call
+            page.locator("#start-live-btn").click()
+            assert (
+                "Owner authorization token is required"
+                in page.locator("#live-status-msg").inner_text()
+            )
+            assert "Live Coach: Fallback" in page.locator("#live-status-badge").inner_text()
             # Check a material, complete step 1, mark step 2 needs retry
             first_mat = page.locator("#materials-list input[type='checkbox']").first
             first_mat.check()
@@ -291,7 +299,7 @@ def run_checks() -> dict[str, object]:
             assert "Step 2 of" in page.locator("#step-card").inner_text()
             page.locator("#retry-step-btn").click()
             assert "Recovery guidance" in page.locator("#step-card").inner_text()
-            shot = SCREENSHOT_DIR / "learn-origami-desktop.png"
+            shot = SCREENSHOT_DIR / "learn-origami-p3-desktop.png"
             page.screenshot(path=str(shot), full_page=True)
             screenshots.append(str(shot.relative_to(ROOT)))
 
@@ -304,7 +312,7 @@ def run_checks() -> dict[str, object]:
             # Backtrack to Step 1
             page.locator("#prev-step-btn").click()
             assert "Step 1 of" in page.locator("#step-card").inner_text()
-            checks.append("origami_practice_persistence_retry_backtrack_ok")
+            checks.append("origami_p3_practice_failclosed_persistence_retry_backtrack_ok")
 
             # Assert zero console errors, page errors, and unauthorized external requests
             assert not console_errors, f"Desktop console errors: {console_errors}"
@@ -316,10 +324,14 @@ def run_checks() -> dict[str, object]:
             # --- Edge cases: invalid ID, not-found, and unavailable media fallback ---
             err_ctx = browser.new_context(viewport={"width": 1280, "height": 800})
             err_page = err_ctx.new_page()
-            err_page.goto(f"{BASE_URL}/explore/INVALID!!/", wait_until="networkidle")
-            assert "Invalid package identifier" in err_page.locator("#studio-title").inner_text()
-            err_page.goto(f"{BASE_URL}/explore/does-not-exist-pkg/", wait_until="networkidle")
-            assert "Package not found" in err_page.locator("#studio-title").inner_text()
+            err_page.goto(f"{BASE_URL}/explore/INVALID!!/", wait_until="domcontentloaded")
+            err_page.wait_for_function(
+                "() => document.querySelector('#studio-title')?.textContent?.includes('Invalid')"
+            )
+            err_page.goto(f"{BASE_URL}/explore/does-not-exist-pkg/", wait_until="domcontentloaded")
+            err_page.wait_for_function(
+                "() => document.querySelector('#studio-title')?.textContent?.includes('not found')"
+            )
             checks.append("invalid_and_missing_package_states_ok")
 
             # Abort local-media to verify graceful fallback without breaking explorer
@@ -354,7 +366,7 @@ def run_checks() -> dict[str, object]:
                     ".action-card",
                 ),
                 ("/explore/pottery-p1-seq/", "explore-pottery-mobile.png", ".action-card"),
-                ("/learn/origami-p1-multivideo/", "learn-origami-mobile.png", "#step-card"),
+                ("/learn/origami-p3-part1-full/", "learn-origami-p3-mobile.png", "#step-card"),
             ):
                 mob_page.goto(f"{BASE_URL}{route}", wait_until="networkidle")
                 mob_page.wait_for_selector(wait_sel)

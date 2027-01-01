@@ -26,7 +26,7 @@ export function renderHome(root: HTMLElement): void {
               <li>Every procedure links back to its original footage and creator attribution.</li>
               <li>Observations, spoken instructions, and model inferences are visibly separated.</li>
               <li>Unanswered questions and conflicting windows remain open until a human verifies them.</li>
-              <li>Live camera coaching is a future Phase 3 capability — never simulated here.</li>
+              <li>Live camera coaching is owner-gated and advisory only — you always confirm each step.</li>
             </ul>
           </aside>
         </div>
@@ -83,9 +83,9 @@ export function renderHome(root: HTMLElement): void {
                 <p class="eyebrow">Act III · Across Experience Levels</p>
                 <h3>Hexagonal Origami Box</h3>
                 <p>
-                  A two-part English demonstration assembled into one shared procedure. Step through the current
-                  deterministic practice mode with self-confirmed checkpoints and synced clips. Live Gemini
-                  audiovisual coaching is planned for Phase 3.
+                  A two-part English demonstration assembled into one shared procedure. Practice deterministically
+                  with synced clips, or opt into owner-gated Gemini Live coaching (local Phase 3 build; real
+                  novice outcome test pending).
                 </p>
                 <p class="act-meta">
                   Source: <strong>Slashme</strong> · CC BY-SA 3.0 · Multi-video (<span class="mono">Part 1 + Part 2</span>)

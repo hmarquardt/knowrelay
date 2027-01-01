@@ -1,0 +1,151 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Structured real-time observation returned by the Live coaching model.",
+  "properties": {
+    "category": {
+      "enum": [
+        "consistent_with_expected_state",
+        "possible_mismatch",
+        "insufficient_visibility",
+        "unable_to_determine",
+        "learner_question",
+        "recovery_suggested"
+      ],
+      "title": "Category",
+      "type": "string"
+    },
+    "current_action_id": {
+      "maxLength": 120,
+      "minLength": 1,
+      "title": "Current Action Id",
+      "type": "string"
+    },
+    "evidence_ids": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 16,
+      "title": "Evidence Ids",
+      "type": "array"
+    },
+    "expected_conditions_checked": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 12,
+      "title": "Expected Conditions Checked",
+      "type": "array"
+    },
+    "likely_mismatches": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 12,
+      "title": "Likely Mismatches",
+      "type": "array"
+    },
+    "observation_summary": {
+      "maxLength": 1200,
+      "minLength": 1,
+      "title": "Observation Summary",
+      "type": "string"
+    },
+    "observed_at_utc": {
+      "maxLength": 64,
+      "minLength": 1,
+      "title": "Observed At Utc",
+      "type": "string"
+    },
+    "proposed_next_action_id": {
+      "anyOf": [
+        {
+          "maxLength": 120,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Proposed Next Action Id"
+    },
+    "proposed_recovery_action_id": {
+      "anyOf": [
+        {
+          "maxLength": 120,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Proposed Recovery Action Id"
+    },
+    "recommended_feedback": {
+      "maxLength": 1200,
+      "minLength": 1,
+      "title": "Recommended Feedback",
+      "type": "string"
+    },
+    "requested_camera_view": {
+      "anyOf": [
+        {
+          "maxLength": 400,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Requested Camera View"
+    },
+    "schema_version": {
+      "const": "1.0.0",
+      "default": "1.0.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "session_id": {
+      "maxLength": 120,
+      "minLength": 1,
+      "title": "Session Id",
+      "type": "string"
+    },
+    "source": {
+      "default": "live_model",
+      "enum": [
+        "live_model",
+        "replay_eval",
+        "synthetic_test"
+      ],
+      "title": "Source",
+      "type": "string"
+    },
+    "uncertainty_note": {
+      "anyOf": [
+        {
+          "maxLength": 800,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Uncertainty Note"
+    }
+  },
+  "required": [
+    "session_id",
+    "current_action_id",
+    "observed_at_utc",
+    "category",
+    "observation_summary",
+    "recommended_feedback"
+  ],
+  "title": "LiveObservation",
+  "type": "object"
+}

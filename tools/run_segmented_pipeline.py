@@ -86,6 +86,11 @@ def main() -> int:
     parser.add_argument("--authorize-spend-usd", type=float, default=0.0)
     parser.add_argument("--max-requests", type=int, default=25)
     parser.add_argument("--max-retries", type=int, default=1)
+    parser.add_argument(
+        "--skip-safety-blocked",
+        action="store_true",
+        help="Skip and record windows blocked by upstream FinishReason.SAFETY instead of aborting.",
+    )
     parser.add_argument("--ledger", type=Path, default=PHASE1_LEDGER)
     parser.add_argument("--cache-dir", type=Path, default=PHASE1_CACHE)
     parser.add_argument("--output-prefix", type=Path, required=True)
@@ -213,19 +218,35 @@ def main() -> int:
                 audio_present=audio_present,
                 clip_duration_seconds=deriv.duration_seconds,
             )
-            res = provider.extract_draft_package(
-                video_path=clip_path,
-                mime_type="video/webm",
-                prompt=prompt,
-                model_id=args.model,
-                media_resolution=args.media_resolution,
-                fps=args.fps,
-                duration_seconds=deriv.duration_seconds,
-                budget_guard=guard,
-                run_id=run_id,
-                max_output_tokens=args.max_output_tokens,
-                max_retries=args.max_retries,
-            )
+            try:
+                res = provider.extract_draft_package(
+                    video_path=clip_path,
+                    mime_type="video/webm",
+                    prompt=prompt,
+                    model_id=args.model,
+                    media_resolution=args.media_resolution,
+                    fps=args.fps,
+                    duration_seconds=deriv.duration_seconds,
+                    budget_guard=guard,
+                    run_id=run_id,
+                    max_output_tokens=args.max_output_tokens,
+                    max_retries=args.max_retries,
+                )
+            except RuntimeError as exc:
+                if args.skip_safety_blocked and "FinishReason.SAFETY" in str(exc):
+                    window_summaries.append(
+                        {
+                            "clip_id": plan.clip_id,
+                            "offset_ms": plan.original_start_ms,
+                            "duration_s": deriv.duration_seconds,
+                            "crop": plan.crop_filter,
+                            "cache_hit": False,
+                            "skipped_reason": str(exc),
+                        }
+                    )
+                    print(f"SKIPPED_SAFETY {plan.clip_id}: {exc}", file=sys.stderr)
+                    continue
+                raise
             raw_json = res.raw_wire_json
             draft = res.draft
             model_id = res.model_id

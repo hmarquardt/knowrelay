@@ -78,7 +78,51 @@ MODEL_RATES_USD_PER_1M: dict[str, ModelRate] = {
         supports_agentic_video=True,
         pricing_note="Paid tier only; verified 2026-12-31.",
     ),
+    "gemini-live-1": ModelRate(
+        model_id="gemini-live-1",
+        input_usd_per_1m=3.00,
+        output_usd_per_1m=12.00,
+        free_tier_available=False,
+        supports_agentic_video=False,
+        pricing_note=(
+            "Live API audio input ~$3.00/1M (~$0.005/min), audio output ~$12.00/1M "
+            "(~$0.018/min); verify final billed USD in Google AI Studio."
+        ),
+    ),
+    "gemini-live-duplex-1": ModelRate(
+        model_id="gemini-live-duplex-1",
+        input_usd_per_1m=1.50,
+        output_usd_per_1m=7.50,
+        free_tier_available=False,
+        supports_agentic_video=False,
+        pricing_note=(
+            "Dual-meter: ~$0.09/min audio, ~$0.105/min audio+1FPS video, plus async "
+            "thinking tokens at $1.50/$7.50 per 1M. Verify final billed USD in billing console."
+        ),
+    ),
 }
+
+LIVE_SESSION_USD_PER_MINUTE: dict[str, float] = {
+    "gemini-live-1": 0.045,  # conservative ceiling incl. audio + 1 FPS frames + text/tools
+    "gemini-live-duplex-1": 0.12,  # conservative ceiling above $0.105/min audio+video baseline
+}
+
+
+def estimate_live_session_cost_usd(
+    model_id: str,
+    duration_seconds: float,
+    *,
+    video_enabled: bool = True,
+) -> float:
+    """Conservative worst-case USD reservation for a bounded Live session."""
+    if duration_seconds <= 0:
+        raise ValueError("duration_seconds must be positive.")
+    per_min = LIVE_SESSION_USD_PER_MINUTE.get(model_id)
+    if per_min is None:
+        raise ValueError(f"Unknown live model_id '{model_id}'.")
+    if not video_enabled and model_id == "gemini-live-duplex-1":
+        per_min = 0.095
+    return round((duration_seconds / 60.0) * per_min, 6)
 
 # Verified official video tokenization (static 1 FPS baseline):
 # - low media_resolution: ~66 tokens/frame + ~32 audio tok/s (~100 tok/s)
@@ -318,6 +362,64 @@ def summarize_project_ledgers(
             "billing_note": (
                 "Token counts confirmed via Gemini API usage_metadata. "
                 "Actual billed USD must be confirmed in Google AI Studio / Cloud Billing console."
+            ),
+        },
+    }
+
+
+def summarize_all_project_ledgers(
+    *,
+    phase0_ledger_path: Path,
+    phase1_ledger_path: Path,
+    phase3_extraction_ledger_path: Path,
+    phase3_live_ledger_path: Path,
+) -> dict[str, object]:
+    """Read-only combined summary preserving separate Phase 0, 1, and dual Phase 3 ledgers."""
+    base = summarize_project_ledgers(phase0_ledger_path, phase1_ledger_path)
+    p3_ext = BudgetLedger(phase3_extraction_ledger_path)
+    p3_live = BudgetLedger(phase3_live_ledger_path)
+    p3_ext_active = round(
+        sum(
+            compute_active_rate_cost_usd(
+                str(e.get("model_id", "gemini-3.8-flash")),
+                int(e.get("input_tokens", 0) or 0),
+                int(e.get("output_tokens", 0) or 0),
+                int(e.get("thinking_tokens", 0) or 0),
+            )
+            for e in p3_ext.entries
+        ),
+        6,
+    )
+    p3_total_cons = round(p3_ext.cumulative_spend_usd + p3_live.cumulative_spend_usd, 6)
+    base_total = base["project_total"]  # type: ignore[index]
+    return {
+        **base,
+        "phase3_origami_extraction": {
+            "ledger_path": str(phase3_extraction_ledger_path),
+            "requests": p3_ext.request_count,
+            "conservative_spend_usd": p3_ext.cumulative_spend_usd,
+            "active_rate_spend_usd": p3_ext_active,
+            "cap_usd": 2.50,
+        },
+        "phase3_live": {
+            "ledger_path": str(phase3_live_ledger_path),
+            "sessions_or_requests": p3_live.request_count,
+            "conservative_spend_usd": p3_live.cumulative_spend_usd,
+            "cap_usd": 2.00,
+        },
+        "phase3_total": {
+            "conservative_spend_usd": p3_total_cons,
+            "cap_usd": 4.50,
+        },
+        "project_total": {
+            "requests": int(base_total["requests"]) + p3_ext.request_count + p3_live.request_count,  # type: ignore[index]
+            "conservative_spend_usd": round(
+                float(base_total["conservative_spend_usd"]) + p3_total_cons,  # type: ignore[index]
+                6,
+            ),
+            "billing_note": (
+                "Estimated conservatively from official rates and API metadata. "
+                "Actual USD invoices must be confirmed in Google AI Studio / Cloud Billing."
             ),
         },
     }

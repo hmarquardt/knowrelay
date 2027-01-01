@@ -6,7 +6,7 @@
 
 KnowRelay transforms recorded or live demonstrations of human expertise into structured, evidence-backed, interactive, multilingual apprenticeships. It is an Elastic Banana application built for the **Google DeepMind New Year Virtual Hackathon 2027**.
 
-> **Status (Phase 2 on branch `phase2/evidence-explorer-studio` — 2026-12-31):** Local **Evidence Explorer Studio** (`app/`, `worker/`, strict CSP, zero inline scripts/styles, `web_standard_check.py` 0 errors/0 warnings, 17/17 Playwright E2E checks passing across desktop & mobile) built over the merged Phase 1 engine (`110d6d7`), plus BCP-47 `pt-BR`/`pt` assembly fix (`translation_field_coverage: 1.0`). Phase 2 paid inference spend: **`$0.00`**. Awaiting owner review before merge to `main`, push, provisioning, or Phase 3. No production deployment, Cloudflare provisioning, DNS change, or analytics registration has occurred.
+> **Status (Phase 3 on branch `phase3/live-interactive-apprenticeship` — 2026-12-31):** Completed **full Origami Part 1 extraction** (`origami-p3-part1-full`, `00:00–11:54`, 44 actions, 73 evidence intervals, 9 recovery paths, 0 skipped/quarantined), **Gemini Live Interactions API spike & controlled replay eval** (`gemini-live-1` selected, `472 ms` first feedback, real visual perception verified via `input.video.append`, `DELETE` HTTP 200 + `interaction.cancelled`), **owner-gated authenticated token broker & route-scoped CSP/Permissions-Policy**, and upgraded `/learn/` interactive apprenticeship workspace. Phase 3 conservative spend: **`$1.1492`** (`$1.0140` extraction / `$2.50` cap + `$0.1352` Live / `$2.00` cap; total `$4.50` cap). **Technical integration complete; actual owner novice test remains pending (`preliminary_unverified`).** Awaiting owner review before merge, provisioning, or public preview.
 >
 > **License:** Pending explicit owner selection (do not assume a final software license yet).
 >
@@ -71,6 +71,11 @@ uv run python tools/run_extraction.py \
 - [Phase 0 Completion Report](reports/phase0-report.md)
 - [Phase 1 Completion Report](reports/phase1-report.md)
 - [Phase 2 Completion Report](reports/phase2-report.md)
+- [Phase 3 Completion Report](reports/phase3-report.md)
+- [Origami Part 1 Coaching Unit (Internal Source Review)](docs/origami-coaching-unit.md)
+- [Gemini Live API Technical Spike](docs/live-api-spike.md)
+- [Live Security & Termination Boundaries](docs/live-security-and-limits.md)
+- [Owner Live Test Guide](docs/owner-live-test-guide.md)
 - [Origami Part 1 Coverage Audit](docs/origami-coverage-audit.md)
 - [Media Hosting Investigation](docs/media-hosting-investigation.md)
 

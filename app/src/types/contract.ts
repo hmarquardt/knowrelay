@@ -258,3 +258,84 @@ export interface CoachingObserverAdapter {
   startSession?: (packageId: string, actionId: string) => Promise<void>;
   stopSession?: () => Promise<void>;
 }
+
+export type LiveObservationCategory =
+  | "consistent_with_expected_state"
+  | "possible_mismatch"
+  | "insufficient_visibility"
+  | "unable_to_determine"
+  | "learner_question"
+  | "recovery_suggested";
+
+export interface LiveObservation {
+  schema_version: "1.0.0";
+  session_id: string;
+  current_action_id: string;
+  observed_at_utc: string;
+  category: LiveObservationCategory;
+  observation_summary: string;
+  expected_conditions_checked: string[];
+  likely_mismatches: string[];
+  evidence_ids: string[];
+  uncertainty_note?: string | null;
+  recommended_feedback: string;
+  requested_camera_view?: string | null;
+  proposed_next_action_id?: string | null;
+  proposed_recovery_action_id?: string | null;
+  source: "live_model" | "replay_eval" | "synthetic_test";
+}
+
+export interface ValidatedObservationResult {
+  accepted: boolean;
+  observation: LiveObservation;
+  valid_evidence_ids: string[];
+  rejected_evidence_ids: string[];
+  valid_proposed_next_action_id: string | null;
+  valid_proposed_recovery_action_id: string | null;
+  rejection_reasons: string[];
+  requires_learner_confirmation: true;
+  advisory_ai_consistent: boolean;
+}
+
+export interface NeighborActionBrief {
+  action_id: string;
+  title: string;
+  order_index: number;
+  depends_on_action_ids: string[];
+  completed: boolean;
+}
+
+export interface StepCoachingContext {
+  package_id: string;
+  package_title: string;
+  current_action_id: string;
+  current_action_title: string;
+  stage_title: string;
+  instruction: string;
+  expected_completion_cues: string[];
+  prerequisites: NeighborActionBrief[];
+  missing_prerequisites: string[];
+  next_actions: NeighborActionBrief[];
+  recovery_targets: NeighborActionBrief[];
+  allowed_evidence_ids: string[];
+  evidence_summaries: Array<{
+    evidence_id: string;
+    timestamp_label: string;
+    media_id: string;
+    visual_observation: string;
+  }>;
+  open_uncertainties: string[];
+  safety_notes: string[];
+  completed_action_ids: string[];
+}
+
+export interface LiveSessionGrant {
+  session_id: string;
+  interaction_id: string;
+  auth_token: string;
+  model: "gemini-live-1" | "gemini-live-duplex-1";
+  expires_at: string;
+  max_duration_seconds: number;
+  server_termination_supported: boolean;
+  reserved_cost_usd: number;
+}

@@ -69,7 +69,7 @@ export function renderAbout(root: HTMLElement): void {
           <h2>Privacy &amp; software licensing status</h2>
           <ul>
             <li><strong>Analytics:</strong> CFLab Analytics integration is inert in local and preview builds and requires an explicit owner-registered Site ID before activation.</li>
-            <li><strong>Credentials &amp; paid inference:</strong> No API keys are exposed to the browser, and paid Gemini inference is disabled in Phase 2.</li>
+            <li><strong>Credentials &amp; paid inference:</strong> Long-lived Gemini keys never enter the browser. Phase 3 Live coaching uses an owner-authenticated local token broker that fails closed by default; real novice learning outcomes remain marked <em>preliminary_unverified</em> until the owner completes the test.</li>
             <li><strong>Software license:</strong> Final software license selection is deferred pending competition eligibility confirmation.</li>
           </ul>
         </div>

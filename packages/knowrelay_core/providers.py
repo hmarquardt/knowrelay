@@ -329,7 +329,18 @@ class GeminiDirectProvider:
                 raise RuntimeError(f"Gemini extraction returned no response: {last_exc}")
 
             latency_ms = int((time.monotonic() - started) * 1000)
-            raw_text = response.text or ""
+            raw_text = (response.text or "").strip()
+            if not raw_text:
+                fr = None
+                try:
+                    if response.candidates:
+                        fr = str(response.candidates[0].finish_reason)
+                except Exception:
+                    pass
+                raise RuntimeError(
+                    f"Gemini returned empty text response (finish_reason={fr}) "
+                    f"for {video_path.name}."
+                )
             draft = ExtractedDraftPackage.model_validate_json(raw_text)
             return WireExtractionResult(
                 draft=draft,
