@@ -16,8 +16,11 @@ from knowrelay_admin import _read_owner_token
 
 
 def verify(file: Path, origin: str, duration: float, files_api: bool) -> None:
+    checksum = hashlib.sha256()
     with file.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        for block in iter(lambda: stream.read(1024 ** 2), b""):
+            checksum.update(block)
+    digest = checksum.hexdigest()
     length = file.stat().st_size
     auth = {
         "Authorization": f"Bearer {_read_owner_token()}",

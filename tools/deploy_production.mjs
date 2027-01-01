@@ -89,7 +89,9 @@ async function checkRuntime(sha) {
     ["ffmpeg-core.js", "text/javascript"], ["ffmpeg-core.wasm", "application/wasm"],
     ["source.tar.gz", "application/gzip"],
   ]) {
-    const runtime = await response(`/video-tools/ffmpeg/0.12.10/${asset}`, 200, { method: "HEAD" });
+    const runtime = await response(`/video-tools/ffmpeg/0.12.10/${asset}`, 200, {
+      method: "HEAD", headers: { "Accept-Encoding": "identity" },
+    });
     assert.ok(runtime.headers.get("content-type")?.startsWith(mime), asset);
     assert.ok(Number(runtime.headers.get("content-length")) > 0, asset);
     assert.equal(runtime.headers.get("x-content-type-options"), "nosniff", asset);

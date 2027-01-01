@@ -258,16 +258,24 @@ export async function sendVideoToGemini(options: {
   if (length && !media?.body) {
     throw new MediaTransferError("draft_media_missing", 409, "The verified video is missing from storage.");
   }
+  // Cloudflare derives Content-Length from the body. Materialize only this
+  // bounded range so the provider sees the exact length of each resumable part.
+  const chunk = length ? await exactBody(media!.body, length) : new Uint8Array(0);
   await saveTransfer(db, job.job_id, "gemini", { ...state, uncertain: true });
-  const response = await fetchImpl(state.uploadUrl, {
-    method: "POST", redirect: "error",
-    headers: {
-      "Content-Length": String(length),
-      "X-Goog-Upload-Offset": String(state.offset),
-      "X-Goog-Upload-Command": final ? (length ? "upload, finalize" : "finalize") : "upload",
-    },
-    body: media?.body ?? null,
-  });
+  let response: Response;
+  try {
+    response = await fetchImpl(state.uploadUrl, {
+      method: "POST", redirect: "error",
+      headers: {
+        "Content-Length": String(length),
+        "X-Goog-Upload-Offset": String(state.offset),
+        "X-Goog-Upload-Command": final ? (length ? "upload, finalize" : "finalize") : "upload",
+      },
+      body: chunk,
+    });
+  } catch {
+    throw new MediaTransferError("gemini_chunk_request_failed", 502, "Gemini did not receive the upload chunk. Retry to resume.");
+  }
   if (!response.ok) {
     throw new MediaTransferError("gemini_transfer_failed", 502, "Gemini interrupted the file transfer. Retry to resume.");
   }
