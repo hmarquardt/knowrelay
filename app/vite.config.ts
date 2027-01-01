@@ -18,6 +18,7 @@ export default defineConfig({
         about: path.resolve(__dirname, "about/index.html"),
         privacy: path.resolve(__dirname, "privacy/index.html"),
         terms: path.resolve(__dirname, "terms/index.html"),
+        admin: path.resolve(__dirname, "admin/index.html"),
         notFound: path.resolve(__dirname, "404.html"),
       },
     },

@@ -388,6 +388,10 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
   let pendingSeekSec: number | null = null;
 
   function renderAccessBox(): void {
+    if (auth.pool?.inference_paused) {
+      accessBox.innerHTML = `<p class="muted"><strong>Paid AI coaching is temporarily paused by the administrator.</strong> Video-guided practice above remains open to everyone without signing in.</p>`;
+      return;
+    }
     if (auth.authenticated && auth.user) {
       const poolInfo = auth.pool
         ? ` · ${auth.pool.active_global_live_sessions}/${auth.pool.max_global_concurrent_live} active global slots`
@@ -508,7 +512,12 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
     camPreview.hidden = !isActive || !optInCam.checked;
     camPlaceholder.hidden = isActive && optInCam.checked;
 
-    startLiveBtn.disabled = !auth.authenticated || isActive || isBusy || readiness.level === "insufficient";
+    startLiveBtn.disabled =
+      !auth.authenticated ||
+      Boolean(auth.pool?.inference_paused) ||
+      isActive ||
+      isBusy ||
+      readiness.level === "insufficient";
     startLiveBtn.textContent = liveStatus === "ended" ? "Start new 5-min session" : "Start Live Coaching (5 min)";
     checkFoldBtn.disabled = !isActive;
     recheckBtn.disabled = !isActive;

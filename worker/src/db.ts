@@ -41,6 +41,7 @@ export interface BudgetPoolRow {
   max_global_concurrent_live: number;
   max_user_concurrent_live: number;
   live_session_duration_s: number;
+  inference_paused?: number;
   updated_at_ms: number;
 }
 
@@ -143,14 +144,15 @@ export async function ensureUserFromGoogle(
     .bind(params.sub)
     .first<UserRow>();
   if (existing) {
+    const nextIsOwner = params.ownerEmail ? isOwner : existing.is_owner;
     await db
       .prepare(
         `UPDATE users
          SET email = ?, name = ?, picture_url = ?, last_login_at_ms = ?,
-             is_owner = CASE WHEN ? = 1 THEN 1 ELSE is_owner END
+             is_owner = ?
          WHERE google_sub = ?`,
       )
-      .bind(params.email, params.name, params.pictureUrl, nowMs, isOwner, params.sub)
+      .bind(params.email, params.name, params.pictureUrl, nowMs, nextIsOwner, params.sub)
       .run();
     return (await db
       .prepare("SELECT * FROM users WHERE google_sub = ?")
@@ -246,10 +248,12 @@ export async function getGlobalPoolSummary(db: D1DatabaseLike, nowMs = Date.now(
     max_global_concurrent_live: pool.max_global_concurrent_live,
     max_user_concurrent_live: pool.max_user_concurrent_live,
     live_session_duration_s: pool.live_session_duration_s,
+    inference_paused: Boolean(pool.inference_paused),
   };
 }
 
 export type ReserveFailureCode =
+  | "inference_paused"
   | "global_concurrency_limit_reached"
   | "user_concurrency_limit_reached"
   | "user_credit_exhausted"
@@ -329,6 +333,15 @@ export async function reserveBudgetAtomic(
 ): Promise<ReserveResult> {
   const nowMs = params.nowMs ?? Date.now();
   const pool = await ensurePoolRow(db, nowMs);
+  if (pool.inference_paused) {
+    return {
+      ok: false,
+      code: "inference_paused",
+      status: 503,
+      message:
+        "Paid AI inference is temporarily paused by the administrator. Public browsing and video-guided practice remain available.",
+    };
+  }
   const reserve = Math.max(1, Math.round(params.reservedMicros));
 
   if (params.kind === "live") {
@@ -739,38 +752,293 @@ export async function upsertUserProgress(
 
 export async function getAdminSummary(db: D1DatabaseLike, nowMs = Date.now()) {
   const pool = await getGlobalPoolSummary(db, nowMs);
+  const utcDayStartMs = Date.UTC(
+    new Date(nowMs).getUTCFullYear(),
+    new Date(nowMs).getUTCMonth(),
+    new Date(nowMs).getUTCDate(),
+  );
+  const dayAgoMs = nowMs - 86_400_000;
+
   const usersRes = await db
     .prepare(
-      `SELECT google_sub, email, name, is_owner, credit_limit_micros, spent_micros, reserved_micros, created_at_ms, last_login_at_ms
-       FROM users ORDER BY last_login_at_ms DESC LIMIT 100`,
+      `SELECT u.google_sub, u.email, u.name, u.is_owner,
+              u.credit_limit_micros, u.spent_micros, u.reserved_micros,
+              u.created_at_ms, u.last_login_at_ms,
+              (SELECT COUNT(*) FROM reservations r
+                WHERE r.google_sub = u.google_sub AND r.kind = 'ingest' AND r.status = 'settled') AS videos_processed,
+              (SELECT COUNT(*) FROM reservations r
+                WHERE r.google_sub = u.google_sub AND r.kind = 'live' AND r.status != 'released') AS coaching_sessions,
+              (SELECT COUNT(*) FROM user_packages p
+                WHERE p.owner_sub = u.google_sub) AS packages_created,
+              (SELECT MAX(r.created_at_ms) FROM reservations r
+                WHERE r.google_sub = u.google_sub) AS last_resv_ms,
+              (SELECT MAX(p.updated_at_ms) FROM user_packages p
+                WHERE p.owner_sub = u.google_sub) AS last_pkg_ms,
+              (SELECT MAX(pr.updated_at_ms) FROM user_progress pr
+                WHERE pr.google_sub = u.google_sub) AS last_prog_ms
+       FROM users u
+       WHERE u.google_sub != 'owner_cli_service'
+       ORDER BY u.last_login_at_ms DESC
+       LIMIT 500`,
     )
-    .all<UserRow>();
-  const activeRes = await db
-    .prepare(
-      `SELECT reservation_id, google_sub, kind, model_id, package_id, reserved_micros, created_at_ms, expires_at_ms
-       FROM reservations WHERE status = 'active' ORDER BY created_at_ms DESC LIMIT 50`,
-    )
-    .all<Partial<ReservationRow>>();
-  const ledgerRes = await db
-    .prepare(
-      `SELECT entry_id, google_sub, kind, model_id, input_tokens, output_tokens, thinking_tokens, cost_micros, created_at_ms, note
-       FROM usage_ledger ORDER BY created_at_ms DESC LIMIT 50`,
-    )
-    .all<Record<string, unknown>>();
-  return {
-    pool,
-    users: (usersRes.results || []).map((u) => ({
+    .all<
+      UserRow & {
+        videos_processed?: number;
+        coaching_sessions?: number;
+        packages_created?: number;
+        last_resv_ms?: number | null;
+        last_pkg_ms?: number | null;
+        last_prog_ms?: number | null;
+      }
+    >();
+
+  const users = (usersRes.results || []).map((u) => {
+    const lastActivityMs = Math.max(
+      Number(u.last_login_at_ms || 0),
+      Number(u.last_resv_ms || 0),
+      Number(u.last_pkg_ms || 0),
+      Number(u.last_prog_ms || 0),
+    );
+    return {
       google_sub: u.google_sub,
       email: u.email,
       name: u.name,
       is_owner: Boolean(u.is_owner),
+      created_at_ms: Number(u.created_at_ms || 0),
+      last_login_at_ms: Number(u.last_login_at_ms || 0),
+      last_activity_at_ms: lastActivityMs,
       credits: formatUserCredits(u),
-      last_login_at_ms: u.last_login_at_ms,
+      videos_processed: Number(u.videos_processed || 0),
+      coaching_sessions: Number(u.coaching_sessions || 0),
+      packages_created: Number(u.packages_created || 0),
+    };
+  });
+
+  const pkgCounts = await db
+    .prepare(
+      `SELECT
+         COUNT(*) AS total,
+         SUM(CASE WHEN visibility = 'private' THEN 1 ELSE 0 END) AS private_cnt,
+         SUM(CASE WHEN visibility = 'public' THEN 1 ELSE 0 END) AS public_cnt
+       FROM user_packages`,
+    )
+    .first<{ total?: number; private_cnt?: number; public_cnt?: number }>();
+
+  const completedRes = await db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM reservations
+       WHERE kind = 'live' AND status IN ('settled', 'expired')`,
+    )
+    .first<{ cnt?: number }>();
+
+  const overview = {
+    total_registered_users: users.length,
+    new_registrations_today: users.filter((u) => u.created_at_ms >= utcDayStartMs).length,
+    active_users_24h: users.filter((u) => u.last_activity_at_ms >= dayAgoMs).length,
+    total_inference_spend_usd: pool.spent_usd,
+    reserved_inference_usd: pool.reserved_usd,
+    remaining_global_budget_usd: pool.remaining_usd,
+    active_coaching_sessions: pool.active_global_live_sessions,
+    user_packages_created: Number(pkgCounts?.total || 0),
+    user_packages_private: Number(pkgCounts?.private_cnt || 0),
+    user_packages_public: Number(pkgCounts?.public_cnt || 0),
+    completed_coaching_sessions: Number(completedRes?.cnt || 0),
+  };
+
+  const opRows = await db
+    .prepare(
+      `SELECT kind, COUNT(*) AS cnt,
+              SUM(input_tokens) AS in_tok,
+              SUM(output_tokens) AS out_tok,
+              SUM(thinking_tokens) AS think_tok,
+              SUM(cost_micros) AS cost_m
+       FROM usage_ledger
+       WHERE kind IN ('ingest', 'live')
+       GROUP BY kind`,
+    )
+    .all<{
+      kind: string;
+      cnt: number;
+      in_tok: number;
+      out_tok: number;
+      think_tok: number;
+      cost_m: number;
+    }>();
+
+  const emptyOp = () => ({
+    count: 0,
+    input_tokens: 0,
+    output_tokens: 0,
+    thinking_tokens: 0,
+    estimated_cost_usd: 0,
+  });
+  const byOperation = {
+    video_extraction: emptyOp(),
+    live_coaching: emptyOp(),
+  };
+  for (const r of opRows.results || []) {
+    const bucket = r.kind === "ingest" ? byOperation.video_extraction : byOperation.live_coaching;
+    bucket.count = Number(r.cnt || 0);
+    bucket.input_tokens = Number(r.in_tok || 0);
+    bucket.output_tokens = Number(r.out_tok || 0);
+    bucket.thinking_tokens = Number(r.think_tok || 0);
+    bucket.estimated_cost_usd = microsToUsd(Number(r.cost_m || 0));
+  }
+
+  const byUserRows = await db
+    .prepare(
+      `SELECT l.google_sub,
+              COALESCE(u.name, l.google_sub) AS user_name,
+              COALESCE(u.email, '') AS user_email,
+              COUNT(*) AS cnt,
+              SUM(CASE WHEN l.kind = 'ingest' THEN l.cost_micros ELSE 0 END) AS ingest_m,
+              SUM(CASE WHEN l.kind = 'live' THEN l.cost_micros ELSE 0 END) AS live_m,
+              SUM(l.cost_micros) AS total_m,
+              SUM(l.input_tokens + l.output_tokens + l.thinking_tokens) AS total_tok
+       FROM usage_ledger l
+       LEFT JOIN users u ON u.google_sub = l.google_sub
+       WHERE l.kind IN ('ingest', 'live')
+       GROUP BY l.google_sub
+       ORDER BY total_m DESC
+       LIMIT 100`,
+    )
+    .all<Record<string, unknown>>();
+
+  const byModelRows = await db
+    .prepare(
+      `SELECT model_id,
+              COUNT(*) AS cnt,
+              SUM(input_tokens) AS in_tok,
+              SUM(output_tokens) AS out_tok,
+              SUM(thinking_tokens) AS think_tok,
+              SUM(cost_micros) AS cost_m
+       FROM usage_ledger
+       WHERE kind IN ('ingest', 'live')
+       GROUP BY model_id
+       ORDER BY cost_m DESC`,
+    )
+    .all<Record<string, unknown>>();
+
+  const byDateRows = await db
+    .prepare(
+      `SELECT strftime('%Y-%m-%d', created_at_ms / 1000, 'unixepoch') AS date_utc,
+              COUNT(*) AS cnt,
+              SUM(CASE WHEN kind = 'ingest' THEN cost_micros ELSE 0 END) AS ingest_m,
+              SUM(CASE WHEN kind = 'live' THEN cost_micros ELSE 0 END) AS live_m,
+              SUM(cost_micros) AS total_m
+       FROM usage_ledger
+       WHERE kind IN ('ingest', 'live')
+       GROUP BY date_utc
+       ORDER BY date_utc DESC
+       LIMIT 60`,
+    )
+    .all<Record<string, unknown>>();
+
+  const activeRes = await db
+    .prepare(
+      `SELECT r.reservation_id, r.google_sub,
+              COALESCE(u.name, r.google_sub) AS user_name,
+              COALESCE(u.email, '') AS user_email,
+              r.kind, r.model_id, r.package_id,
+              r.reserved_micros, r.created_at_ms, r.expires_at_ms
+       FROM reservations r
+       LEFT JOIN users u ON u.google_sub = r.google_sub
+       WHERE r.status = 'active' AND r.expires_at_ms > ?
+       ORDER BY r.created_at_ms DESC
+       LIMIT 50`,
+    )
+    .bind(nowMs)
+    .all<Record<string, unknown>>();
+
+  const ledgerRes = await db
+    .prepare(
+      `SELECT l.entry_id, l.reservation_id, l.google_sub,
+              COALESCE(u.name, l.google_sub) AS user_name,
+              COALESCE(u.email, '') AS user_email,
+              l.kind, l.model_id,
+              l.input_tokens, l.output_tokens, l.thinking_tokens,
+              l.cost_micros, l.created_at_ms, l.note,
+              r.status AS resv_status
+       FROM usage_ledger l
+       LEFT JOIN users u ON u.google_sub = l.google_sub
+       LEFT JOIN reservations r ON r.reservation_id = l.reservation_id
+       ORDER BY l.created_at_ms DESC
+       LIMIT 50`,
+    )
+    .all<Record<string, unknown>>();
+
+  return {
+    pool,
+    overview,
+    billing_basis: {
+      estimated_total_usd: pool.spent_usd,
+      confirmed_total_usd: null,
+      basis: "conservative_local_estimate",
+      note: "All platform figures are conservative local estimates from token and session-duration accounting. Confirmed Gemini billing is tracked separately in Google Cloud / AI Studio.",
+    },
+    users,
+    breakdowns: {
+      by_operation: byOperation,
+      by_user: (byUserRows.results || []).map((r) => ({
+        google_sub: String(r.google_sub),
+        name: String(r.user_name),
+        email: String(r.user_email),
+        count: Number(r.cnt || 0),
+        video_extraction_usd: microsToUsd(Number(r.ingest_m || 0)),
+        live_coaching_usd: microsToUsd(Number(r.live_m || 0)),
+        total_estimated_cost_usd: microsToUsd(Number(r.total_m || 0)),
+        total_tokens: Number(r.total_tok || 0),
+      })),
+      by_model: (byModelRows.results || []).map((r) => ({
+        model_id: String(r.model_id),
+        count: Number(r.cnt || 0),
+        input_tokens: Number(r.in_tok || 0),
+        output_tokens: Number(r.out_tok || 0),
+        thinking_tokens: Number(r.think_tok || 0),
+        estimated_cost_usd: microsToUsd(Number(r.cost_m || 0)),
+      })),
+      by_date: (byDateRows.results || []).map((r) => ({
+        date_utc: String(r.date_utc),
+        count: Number(r.cnt || 0),
+        video_extraction_usd: microsToUsd(Number(r.ingest_m || 0)),
+        live_coaching_usd: microsToUsd(Number(r.live_m || 0)),
+        total_estimated_cost_usd: microsToUsd(Number(r.total_m || 0)),
+      })),
+    },
+    active_reservations: (activeRes.results || []).map((r) => ({
+      reservation_id: String(r.reservation_id),
+      google_sub: String(r.google_sub),
+      user_name: String(r.user_name),
+      user_email: String(r.user_email),
+      kind: String(r.kind),
+      model_id: String(r.model_id),
+      package_id: r.package_id ? String(r.package_id) : null,
+      reserved_micros: Number(r.reserved_micros || 0),
+      reserved_usd: microsToUsd(Number(r.reserved_micros || 0)),
+      created_at_ms: Number(r.created_at_ms || 0),
+      expires_at_ms: Number(r.expires_at_ms || 0),
     })),
-    active_reservations: activeRes.results || [],
     recent_ledger: (ledgerRes.results || []).map((l) => ({
-      ...l,
+      entry_id: String(l.entry_id),
+      reservation_id: l.reservation_id ? String(l.reservation_id) : null,
+      google_sub: String(l.google_sub),
+      user_name: String(l.user_name),
+      user_email: String(l.user_email),
+      kind: String(l.kind),
+      model_id: String(l.model_id),
+      input_tokens: Number(l.input_tokens || 0),
+      output_tokens: Number(l.output_tokens || 0),
+      thinking_tokens: Number(l.thinking_tokens || 0),
+      cost_micros: Number(l.cost_micros || 0),
       cost_usd: microsToUsd(Number(l.cost_micros || 0)),
+      outcome:
+        l.kind === "admin_adjust"
+          ? "adjusted"
+          : l.resv_status
+            ? String(l.resv_status)
+            : "recorded",
+      created_at_ms: Number(l.created_at_ms || 0),
+      note: l.note ? String(l.note) : null,
     })),
   };
 }
@@ -783,6 +1051,7 @@ export async function adminUpdatePool(
     maxGlobalConcurrentLive?: number;
     maxUserConcurrentLive?: number;
     liveSessionDurationS?: number;
+    inferencePaused?: boolean;
   },
   nowMs = Date.now(),
 ): Promise<BudgetPoolRow> {
@@ -807,16 +1076,22 @@ export async function adminUpdatePool(
     typeof updates.liveSessionDurationS === "number" && updates.liveSessionDurationS >= 30
       ? Math.min(900, Math.round(updates.liveSessionDurationS))
       : cur.live_session_duration_s;
+  const nextPaused =
+    typeof updates.inferencePaused === "boolean"
+      ? updates.inferencePaused
+        ? 1
+        : 0
+      : Number(cur.inference_paused || 0);
 
   await db
     .prepare(
       `UPDATE budget_pool
        SET pool_limit_micros = ?, default_user_credit_micros = ?,
            max_global_concurrent_live = ?, max_user_concurrent_live = ?,
-           live_session_duration_s = ?, updated_at_ms = ?
+           live_session_duration_s = ?, inference_paused = ?, updated_at_ms = ?
        WHERE id = 1`,
     )
-    .bind(nextPool, nextDefault, nextGlobal, nextUser, nextDur, nowMs)
+    .bind(nextPool, nextDefault, nextGlobal, nextUser, nextDur, nextPaused, nowMs)
     .run();
   return (await db.prepare("SELECT * FROM budget_pool WHERE id = 1").first<BudgetPoolRow>())!;
 }

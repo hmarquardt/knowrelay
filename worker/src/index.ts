@@ -338,6 +338,59 @@ function isOwnerBearerValid(request: Request, env: Env): boolean {
   return Boolean(bearer && timingSafeEqual(bearer, env.KNOWRELAY_OWNER_TOKEN));
 }
 
+async function terminateLiveSessionRecord(
+  env: Env,
+  sessionId: string,
+  fetchImpl: typeof fetch,
+  notePrefix: "terminated" | "admin_terminated",
+): Promise<{ ok: true; payload: Record<string, unknown> } | { ok: false }> {
+  const row = await getReservation(env.DB!, sessionId);
+  if (!row || row.kind !== "live") {
+    return { ok: false };
+  }
+  let deleteStatus: number | null = null;
+  if (row.interaction_id && env.GEMINI_API_KEY) {
+    const delRes = await fetchImpl(`${GEMINI_API_BASE}/interactions/${row.interaction_id}`, {
+      method: "DELETE",
+      headers: { "x-goog-api-key": env.GEMINI_API_KEY },
+    }).catch(() => null);
+    deleteStatus = delRes ? delRes.status : null;
+  }
+  const durS = Math.max(1, (Date.now() - row.created_at_ms) / 1000);
+  const actualMicros = Math.min(row.reserved_micros, estimateLiveMicros(row.model_id, durS));
+  await settleReservationAtomic(env.DB!, {
+    reservationId: sessionId,
+    actualMicros,
+    newStatus: "settled",
+    note: `${notePrefix} dur=${durS.toFixed(1)}s delete_http=${deleteStatus}`,
+  });
+  const refreshed = await getUserBySub(env.DB!, row.google_sub);
+  return {
+    ok: true,
+    payload: {
+      ok: true,
+      session_id: sessionId,
+      upstream_delete_status: deleteStatus,
+      duration_seconds: Number(durS.toFixed(2)),
+      charged_cost_usd: Number((actualMicros / 1_000_000).toFixed(6)),
+      credits: refreshed ? formatUserCredits(refreshed) : null,
+    },
+  };
+}
+
+function isConfiguredAdmin(
+  user: UserRow,
+  env: Env,
+  via?: "session" | "owner_bearer",
+): boolean {
+  if (via === "owner_bearer") return true;
+  const configured = env.KNOWRELAY_OWNER_EMAIL?.trim().toLowerCase();
+  if (configured) {
+    return user.email.toLowerCase() === configured;
+  }
+  return Boolean(user.is_owner);
+}
+
 async function resolveAuthenticatedUser(
   request: Request,
   env: Env,
@@ -392,10 +445,10 @@ async function requireAuthenticatedUser(
       ),
     };
   }
-  if (options.requireAdmin && resolved.via !== "owner_bearer" && !resolved.user.is_owner) {
+  if (options.requireAdmin && !isConfiguredAdmin(resolved.user, env, resolved.via)) {
     return {
       ok: false,
-      res: jsonResponse({ error: "admin_required", message: "Owner permission required." }, 403, {
+      res: jsonResponse({ error: "admin_required", message: "Administrator permission required." }, 403, {
         previewMode,
         noIndex: true,
       }),
@@ -692,6 +745,7 @@ export async function handleFetch(
         media_bucket_bound: Boolean(env.MEDIA_BUCKET),
         db_bound: Boolean(env.DB),
         inference_enabled: env.INFERENCE_ENABLED === "true",
+        inference_paused: Boolean(pool?.inference_paused),
         google_auth_configured: isGoogleAuthConfigured(env),
         live_broker_configured: Boolean(env.INFERENCE_ENABLED === "true" && env.GEMINI_API_KEY && env.DB),
         ingest_configured: Boolean(
@@ -745,7 +799,7 @@ export async function handleFetch(
           email: resolved.user.email,
           name: resolved.user.name,
           picture_url: resolved.user.picture_url,
-          is_owner: Boolean(resolved.user.is_owner),
+          is_owner: isConfiguredAdmin(resolved.user, env, resolved.via),
         },
         credits: formatUserCredits(resolved.user),
         pool,
@@ -904,11 +958,27 @@ export async function handleFetch(
         typeof body.max_user_concurrent_live === "number" ? body.max_user_concurrent_live : undefined,
       liveSessionDurationS:
         typeof body.live_session_duration_s === "number" ? body.live_session_duration_s : undefined,
+      inferencePaused:
+        typeof body.inference_paused === "boolean" ? body.inference_paused : undefined,
     });
     return jsonResponse({ ok: true, pool: await getGlobalPoolSummary(env.DB!) }, 200, {
       previewMode,
       noIndex: true,
     });
+  }
+
+  const adminSessionTermMatch = /^\/api\/admin\/sessions\/([a-z0-9_]+)\/terminate$/.exec(path);
+  if (adminSessionTermMatch && request.method === "POST") {
+    const auth = await requireAuthenticatedUser(request, env, url.origin, previewMode, {
+      requireAdmin: true,
+    });
+    if (!auth.ok) return auth.res;
+    const sessionId = adminSessionTermMatch[1];
+    const terminated = await terminateLiveSessionRecord(env, sessionId, fetchImpl, "admin_terminated");
+    if (!terminated.ok) {
+      return jsonResponse({ error: "session_not_found" }, 404, { previewMode, noIndex: true });
+    }
+    return jsonResponse(terminated.payload, 200, { previewMode, noIndex: true });
   }
 
   const adminUserMatch = /^\/api\/admin\/users\/([^/]+)\/credit$/.exec(path);
@@ -1010,6 +1080,7 @@ export async function handleFetch(
     });
     const userCredits = formatUserCredits(auth.user);
     const pool = await getGlobalPoolSummary(env.DB!);
+    const paused = Boolean(pool.inference_paused);
     const sufficientUser = estimate.total_estimated_cost_usd <= userCredits.remaining_usd;
     const sufficientPool = estimate.total_estimated_cost_usd <= pool.remaining_usd;
     return jsonResponse(
@@ -1022,12 +1093,15 @@ export async function handleFetch(
           user_remaining_usd: userCredits.remaining_usd,
           pool_remaining_usd: pool.remaining_usd,
           pool_limit_usd: pool.pool_limit_usd,
-          sufficient: sufficientUser && sufficientPool,
-          reason: !sufficientUser
-            ? "user_credit_exhausted"
-            : !sufficientPool
-              ? "global_pool_exhausted"
-              : null,
+          inference_paused: paused,
+          sufficient: !paused && sufficientUser && sufficientPool,
+          reason: paused
+            ? "inference_paused"
+            : !sufficientUser
+              ? "user_credit_exhausted"
+              : !sufficientPool
+                ? "global_pool_exhausted"
+                : null,
         },
       },
       200,
@@ -1044,6 +1118,18 @@ export async function handleFetch(
     if (env.INFERENCE_ENABLED !== "true" || !env.GEMINI_API_KEY || !env.MEDIA_BUCKET) {
       return jsonResponse(
         { error: "ingest_not_configured", message: "Video ingestion service is unavailable." },
+        503,
+        { previewMode, noIndex: true },
+      );
+    }
+    const ingestPool = await ensurePoolRow(env.DB!);
+    if (ingestPool.inference_paused) {
+      return jsonResponse(
+        {
+          error: "inference_paused",
+          message:
+            "Paid AI inference is temporarily paused by the administrator. Public browsing and video-guided practice remain available.",
+        },
         503,
         { previewMode, noIndex: true },
       );
@@ -1366,6 +1452,18 @@ export async function handleFetch(
     if (sub === "extract" && request.method === "POST") {
       if (env.INFERENCE_ENABLED !== "true" || !env.GEMINI_API_KEY) {
         return jsonResponse({ error: "ingest_not_configured" }, 503, { previewMode, noIndex: true });
+      }
+      const extPool = await ensurePoolRow(env.DB!);
+      if (extPool.inference_paused) {
+        return jsonResponse(
+          {
+            error: "inference_paused",
+            message:
+              "Paid AI inference is temporarily paused by the administrator. Public browsing and video-guided practice remain available.",
+          },
+          503,
+          { previewMode, noIndex: true },
+        );
       }
       if (!job.gemini_file_uri || !job.gemini_file_name) {
         return jsonResponse({ error: "gemini_file_not_ready" }, 400, { previewMode, noIndex: true });
@@ -1852,6 +1950,17 @@ export async function handleFetch(
     const actionId = typeof payload.action_id === "string" ? payload.action_id : "";
     const model = typeof payload.model === "string" ? payload.model : "gemini-live-1";
     const pool = await ensurePoolRow(env.DB!);
+    if (pool.inference_paused) {
+      return jsonResponse(
+        {
+          error: "inference_paused",
+          message:
+            "Paid AI inference is temporarily paused by the administrator. Public browsing and video-guided practice remain available.",
+        },
+        503,
+        { previewMode, noIndex: true },
+      );
+    }
     const reqDur =
       typeof payload.max_duration_seconds === "number"
         ? payload.max_duration_seconds
@@ -1994,38 +2103,17 @@ export async function handleFetch(
     if (!auth.ok) return auth.res;
     const sessionId = terminateMatch[1];
     const row = await getReservation(env.DB!, sessionId);
-    if (!row || (row.google_sub !== auth.user.google_sub && !auth.user.is_owner)) {
+    if (
+      !row ||
+      (row.google_sub !== auth.user.google_sub && !isConfiguredAdmin(auth.user, env, auth.via))
+    ) {
       return jsonResponse({ error: "session_not_found" }, 404, { previewMode, noIndex: true });
     }
-    let deleteStatus: number | null = null;
-    if (row.interaction_id && env.GEMINI_API_KEY) {
-      const delRes = await fetchImpl(`${GEMINI_API_BASE}/interactions/${row.interaction_id}`, {
-        method: "DELETE",
-        headers: { "x-goog-api-key": env.GEMINI_API_KEY },
-      }).catch(() => null);
-      deleteStatus = delRes ? delRes.status : null;
+    const terminated = await terminateLiveSessionRecord(env, sessionId, fetchImpl, "terminated");
+    if (!terminated.ok) {
+      return jsonResponse({ error: "session_not_found" }, 404, { previewMode, noIndex: true });
     }
-    const durS = Math.max(1, (Date.now() - row.created_at_ms) / 1000);
-    const actualMicros = Math.min(row.reserved_micros, estimateLiveMicros(row.model_id, durS));
-    await settleReservationAtomic(env.DB!, {
-      reservationId: sessionId,
-      actualMicros,
-      newStatus: "settled",
-      note: `terminated dur=${durS.toFixed(1)}s delete_http=${deleteStatus}`,
-    });
-    const refreshed = await getUserBySub(env.DB!, row.google_sub);
-    return jsonResponse(
-      {
-        ok: true,
-        session_id: sessionId,
-        upstream_delete_status: deleteStatus,
-        duration_seconds: Number(durS.toFixed(2)),
-        charged_cost_usd: Number((actualMicros / 1_000_000).toFixed(6)),
-        credits: refreshed ? formatUserCredits(refreshed) : null,
-      },
-      200,
-      { previewMode, noIndex: true },
-    );
+    return jsonResponse(terminated.payload, 200, { previewMode, noIndex: true });
   }
 
   // ---------- Public & Personal Knowledge Packages API ----------
@@ -2295,9 +2383,11 @@ export async function handleFetch(
     }
   }
 
+  const isAdminPage = path === "/admin" || path.startsWith("/admin/");
   return applySecurityHeaders(assetRes, {
     previewMode,
-    noIndex: assetRes.status === 404,
+    noIndex: assetRes.status === 404 || isAdminPage,
+    noStore: isAdminPage,
     learnRoute: learn,
     createRoute: create,
   });

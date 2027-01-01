@@ -17,10 +17,15 @@ const MIGRATION_SQL = fs.readFileSync(
   path.resolve(import.meta.dirname, "../migrations/0001_init.sql"),
   "utf-8",
 );
+const MIGRATION_0002_SQL = fs.readFileSync(
+  path.resolve(import.meta.dirname, "../migrations/0002_admin_controls.sql"),
+  "utf-8",
+);
 
 function createSqliteD1() {
   const raw = new DatabaseSync(":memory:");
   raw.exec(MIGRATION_SQL);
+  raw.exec(MIGRATION_0002_SQL);
   return {
     prepare(query) {
       return {
@@ -614,4 +619,162 @@ test("private user package isolation, explicit publish, progress sync, and owner
   assert.equal(adminSum.status, 200);
   const sumJson = await adminSum.json();
   assert.equal(sumJson.pool.pool_limit_usd, 20);
+  assert.equal(sumJson.overview.total_registered_users, 2);
+  assert.equal(sumJson.overview.user_packages_created, 1);
+  assert.equal(sumJson.users.every((u) => u.google_sub !== "owner_cli_service"), true);
+});
+
+test("admin dashboard authorization, enriched metrics, inference pause, and session termination", async () => {
+  const env = makeEnv({ KNOWRELAY_OWNER_EMAIL: "boss@example.org" });
+  const adminCookie = await createTestUserCookie(env, "sub-boss", "boss@example.org", "Boss Admin");
+  const userCookie = await createTestUserCookie(env, "sub-learner", "learner@example.org", "Learner");
+
+  const adminHdr = { Origin: ORIGIN, "X-KnowRelay-CSRF": "1", Cookie: adminCookie, "Content-Type": "application/json" };
+  const userHdr = { Origin: ORIGIN, "X-KnowRelay-CSRF": "1", Cookie: userCookie, "Content-Type": "application/json" };
+
+  // /api/auth/me exposes is_owner strictly for configured admin email
+  const meAdmin = await (await handleFetch(new Request(`${ORIGIN}/api/auth/me`, { headers: { Cookie: adminCookie } }), env)).json();
+  const meUser = await (await handleFetch(new Request(`${ORIGIN}/api/auth/me`, { headers: { Cookie: userCookie } }), env)).json();
+  assert.equal(meAdmin.user.is_owner, true);
+  assert.equal(meUser.user.is_owner, false);
+
+  // /admin/ page headers enforce noindex + no-store
+  const adminPage = await handleFetch(new Request(`${ORIGIN}/admin/`), env);
+  assert.equal(adminPage.headers.get("X-Robots-Tag"), "noindex, nofollow");
+  assert.equal(adminPage.headers.get("Cache-Control"), "no-store");
+
+  // Anonymous (401) and ordinary user (403) blocked from every admin endpoint
+  assert.equal((await handleFetch(new Request(`${ORIGIN}/api/admin/summary`), env)).status, 401);
+  assert.equal((await handleFetch(new Request(`${ORIGIN}/api/admin/pool`, { method: "POST", headers: { Origin: ORIGIN, "X-KnowRelay-CSRF": "1", "Content-Type": "application/json" }, body: JSON.stringify({ inference_paused: true }) }), env)).status, 401);
+  assert.equal((await handleFetch(new Request(`${ORIGIN}/api/admin/summary`, { headers: { Cookie: userCookie } }), env)).status, 403);
+  assert.equal((await handleFetch(new Request(`${ORIGIN}/api/admin/pool`, { method: "POST", headers: userHdr, body: JSON.stringify({ inference_paused: true }) }), env)).status, 403);
+  assert.equal((await handleFetch(new Request(`${ORIGIN}/api/admin/users/sub-learner/credit`, { method: "POST", headers: userHdr, body: JSON.stringify({ add_credit_usd: 5 }) }), env)).status, 403);
+  assert.equal((await handleFetch(new Request(`${ORIGIN}/api/admin/sessions/sess_fake/terminate`, { method: "POST", headers: userHdr }), env)).status, 403);
+
+  // Learner starts a live session
+  let deletedIds = [];
+  const fakeFetch = async (url, init) => {
+    const u = String(url);
+    if (u.endsWith("/interactions") && init?.method === "POST") {
+      return new Response(JSON.stringify({ id: "int_adm_1" }), { status: 200 });
+    }
+    if (u.includes("/auth_tokens")) {
+      return new Response(JSON.stringify({ auth_token: MOCK_UPSTREAM_AUTH, expires_at: "2027-01-01T00:00:00Z" }), { status: 200 });
+    }
+    if (init?.method === "DELETE") {
+      deletedIds.push(u.split("/").pop());
+      return new Response("{}", { status: 200 });
+    }
+    return new Response("{}", { status: 200 });
+  };
+
+  const liveRes = await handleFetch(
+    new Request(`${ORIGIN}/api/live/sessions`, {
+      method: "POST",
+      headers: userHdr,
+      body: JSON.stringify({ package_id: "pottery-p1-seq", action_id: "act_1", model: "gemini-live-1" }),
+    }),
+    env,
+    fakeFetch,
+  );
+  assert.equal(liveRes.status, 201);
+  const { session_id: sessionId } = await liveRes.json();
+
+  // Admin summary contains active session WITHOUT interaction_id and rich breakdown/overview
+  const sumRes = await handleFetch(new Request(`${ORIGIN}/api/admin/summary`, { headers: { Cookie: adminCookie } }), env);
+  assert.equal(sumRes.status, 200);
+  const sum = await sumRes.json();
+  assert.equal(sum.overview.total_registered_users, 2);
+  assert.equal(sum.overview.active_coaching_sessions, 1);
+  assert.equal(sum.active_reservations.length, 1);
+  assert.equal("interaction_id" in sum.active_reservations[0], false);
+  assert.equal(sum.billing_basis.basis, "conservative_local_estimate");
+  assert.equal(sum.billing_basis.confirmed_total_usd, null);
+
+  // Admin terminates learner's active session cleanly
+  const termRes = await handleFetch(
+    new Request(`${ORIGIN}/api/admin/sessions/${sessionId}/terminate`, { method: "POST", headers: adminHdr }),
+    env,
+    fakeFetch,
+  );
+  assert.equal(termRes.status, 200);
+  assert.deepEqual(deletedIds, ["int_adm_1"]);
+
+  // Verify completed session and breakdowns update
+  const sumAfter = await (await handleFetch(new Request(`${ORIGIN}/api/admin/summary`, { headers: { Cookie: adminCookie } }), env)).json();
+  assert.equal(sumAfter.overview.active_coaching_sessions, 0);
+  assert.equal(sumAfter.overview.completed_coaching_sessions, 1);
+  assert.equal(sumAfter.breakdowns.by_operation.live_coaching.count, 1);
+  assert.equal(sumAfter.breakdowns.by_model[0].model_id, "gemini-live-1");
+  assert.equal(sumAfter.breakdowns.by_user[0].email, "learner@example.org");
+  assert.equal(sumAfter.breakdowns.by_date.length, 1);
+  assert.equal(sumAfter.recent_ledger[0].outcome, "settled");
+
+  // Admin pauses paid inference -> blocks live/create/estimate while public /api/packages stays 200
+  const pauseRes = await handleFetch(
+    new Request(`${ORIGIN}/api/admin/pool`, {
+      method: "POST",
+      headers: adminHdr,
+      body: JSON.stringify({ inference_paused: true }),
+    }),
+    env,
+  );
+  assert.equal(pauseRes.status, 200);
+  assert.equal((await pauseRes.json()).pool.inference_paused, true);
+
+  assert.equal((await handleFetch(new Request(`${ORIGIN}/api/packages`), env)).status, 200);
+  const pausedLive = await handleFetch(
+    new Request(`${ORIGIN}/api/live/sessions`, {
+      method: "POST",
+      headers: userHdr,
+      body: JSON.stringify({ package_id: "pottery-p1-seq", action_id: "act_1", model: "gemini-live-1" }),
+    }),
+    env,
+    fakeFetch,
+  );
+  assert.equal(pausedLive.status, 503);
+  assert.equal((await pausedLive.json()).error, "inference_paused");
+
+  const pausedJob = await handleFetch(
+    new Request(`${ORIGIN}/api/create/jobs`, {
+      method: "POST",
+      headers: userHdr,
+      body: JSON.stringify({ title: "Blocked", creator: "L", duration_seconds: 10, file_size_bytes: 16, mime_type: "video/mp4", sha256: "b".repeat(64) }),
+    }),
+    env,
+    fakeFetch,
+  );
+  assert.equal(pausedJob.status, 503);
+  assert.equal((await pausedJob.json()).error, "inference_paused");
+
+  const pausedEst = await (await handleFetch(
+    new Request(`${ORIGIN}/api/create/estimate`, {
+      method: "POST",
+      headers: userHdr,
+      body: JSON.stringify({ duration_seconds: 10, model_id: "gemini-3.8-flash" }),
+    }),
+    env,
+  )).json();
+  assert.equal(pausedEst.budget.sufficient, false);
+  assert.equal(pausedEst.budget.reason, "inference_paused");
+
+  // Resume paid inference restores live coaching
+  await handleFetch(
+    new Request(`${ORIGIN}/api/admin/pool`, {
+      method: "POST",
+      headers: adminHdr,
+      body: JSON.stringify({ inference_paused: false }),
+    }),
+    env,
+  );
+  const resumedLive = await handleFetch(
+    new Request(`${ORIGIN}/api/live/sessions`, {
+      method: "POST",
+      headers: userHdr,
+      body: JSON.stringify({ package_id: "pottery-p1-seq", action_id: "act_1", model: "gemini-live-1" }),
+    }),
+    env,
+    fakeFetch,
+  );
+  assert.equal(resumedLive.status, 201);
 });

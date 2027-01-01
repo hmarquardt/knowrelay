@@ -53,6 +53,19 @@ export function initChrome(root: HTMLElement, activePath: string): void {
   if (!slot) return;
 
   void fetchAuthState({ passive: true }).then((auth) => {
+    if (auth.authenticated && auth.user?.is_owner) {
+      const nav = root.querySelector(".site-nav");
+      const helpBtn = root.querySelector("#kr-help-trigger");
+      if (nav && helpBtn && !nav.querySelector('a[href="/admin/"]')) {
+        const adminLink = document.createElement("a");
+        const isCurrent = activePath.startsWith("/admin/");
+        adminLink.href = "/admin/";
+        adminLink.className = `nav-link${isCurrent ? " is-active" : ""}`;
+        adminLink.textContent = "Admin";
+        if (isCurrent) adminLink.setAttribute("aria-current", "page");
+        nav.insertBefore(adminLink, helpBtn);
+      }
+    }
     if (auth.authenticated && auth.user) {
       const creditsStr = formatUsd(auth.credits?.remaining_usd);
       const avatar = auth.user.picture_url

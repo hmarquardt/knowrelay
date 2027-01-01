@@ -48,6 +48,15 @@ def main() -> int:
     pool.add_argument("--max-global-concurrent-live", type=int)
     pool.add_argument("--max-user-concurrent-live", type=int)
     pool.add_argument("--live-session-duration-s", type=int)
+    pause_grp = pool.add_mutually_exclusive_group()
+    pause_grp.add_argument("--pause-inference", action="store_true")
+    pause_grp.add_argument("--resume-inference", action="store_true")
+
+    term = sub.add_parser(
+        "terminate",
+        help="Terminate an active live coaching session by reservation/session ID.",
+    )
+    term.add_argument("session_id")
 
     credit = sub.add_parser(
         "credit",
@@ -77,7 +86,16 @@ def main() -> int:
                 }.items()
                 if v is not None
             }
+            if args.pause_inference:
+                payload["inference_paused"] = True
+            elif args.resume_inference:
+                payload["inference_paused"] = False
             r = client.post(f"{args.origin}/api/admin/pool", headers=headers, json=payload)
+        elif args.cmd == "terminate":
+            r = client.post(
+                f"{args.origin}/api/admin/sessions/{args.session_id}/terminate",
+                headers=headers,
+            )
         else:
             payload = {"note": args.note}
             if args.set_usd is not None:

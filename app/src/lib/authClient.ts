@@ -28,6 +28,7 @@ export interface PoolStatus {
   max_global_concurrent_live: number;
   max_user_concurrent_live: number;
   live_session_duration_s: number;
+  inference_paused?: boolean;
 }
 
 export interface AuthState {

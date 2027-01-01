@@ -326,12 +326,23 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
   }
 
   function updateButtons(): void {
+    const paused = Boolean(authState.pool?.inference_paused);
     estimateBtn.disabled = !unlocked || !inspected || running;
-    submitBtn.disabled = !unlocked || !inspected || running || !lastEstimateSufficient;
+    submitBtn.disabled = !unlocked || !inspected || running || paused || !lastEstimateSufficient;
   }
 
   function renderAccessPanel(): void {
     const noticeParam = new URLSearchParams(window.location.search).get("auth_notice");
+    if (authState.pool?.inference_paused) {
+      accessPanel.className = "notice notice-warning";
+      accessPanel.innerHTML = `
+        <p>
+          <strong>Paid AI inference is temporarily paused by the administrator.</strong>
+          Public browsing, translations, and video-guided practice remain available. Video extraction
+          will resume once the administrator re-enables paid inference.
+        </p>`;
+      return;
+    }
     if (authState.authenticated && authState.user) {
       const userRem = formatUsd(authState.credits?.remaining_usd);
       const userLim = formatUsd(authState.credits?.limit_usd ?? 1);
@@ -440,9 +451,11 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
       const poolLim = b.pool_limit_usd ?? 20;
       lastEstimateSufficient = b.sufficient;
       const insuffMsg =
-        b.reason === "global_pool_exhausted"
-          ? "The public demonstration pool does not have enough remaining budget for this clip."
-          : "Your account does not have enough remaining AI credit for this clip.";
+        b.reason === "inference_paused"
+          ? "Paid AI inference is temporarily paused by the administrator."
+          : b.reason === "global_pool_exhausted"
+            ? "The public demonstration pool does not have enough remaining budget for this clip."
+            : "Your account does not have enough remaining AI credit for this clip.";
       estimateBox.innerHTML = `
         <dl class="est-list">
           <div><dt>Video frame tokens</dt><dd class="mono">${e.frame_tokens.toLocaleString()}</dd></div>
