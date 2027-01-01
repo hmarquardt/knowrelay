@@ -171,7 +171,7 @@ def verify_playback(browser: Browser, origin: str, width: int, height: int) -> N
         video.currentTime = 12;
         return video.play();
     }""")
-    page.wait_for_function("document.querySelector('#source-video').currentTime > 12.15")
+    page.wait_for_function("() => document.querySelector('#source-video').currentTime > 12.15")
     expect(active).to_have_count(1)
     panel = page.locator("#panel-inspector")
     toggle = page.get_by_role("button", name="Menu")
