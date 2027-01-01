@@ -402,9 +402,10 @@ export async function requestTranscription(opts: {
     audioPresent: true,
   });
   const controller = createAbortTimeout(opts.timeoutMs ?? 180_000);
+  const fetchImpl = opts.fetchImpl;
   let res: Response;
   try {
-    res = await opts.fetchImpl(`${apiBase}/models/${encodeURIComponent(opts.modelId)}:generateContent`, {
+    res = await fetchImpl(`${apiBase}/models/${encodeURIComponent(opts.modelId)}:generateContent`, {
       method: "POST",
       headers: { "x-goog-api-key": opts.apiKey, "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -568,9 +569,10 @@ export async function requestTranscriptTranslations(opts: {
     Math.max(2048, Math.ceil(items.reduce((sum, item) => sum + item.source_text.length, 0) / 2)),
   );
   const controller = createAbortTimeout(opts.timeoutMs ?? 90_000);
+  const fetchImpl = opts.fetchImpl;
   let res: Response;
   try {
-    res = await opts.fetchImpl(`${apiBase}/models/${encodeURIComponent(opts.modelId)}:generateContent`, {
+    res = await fetchImpl(`${apiBase}/models/${encodeURIComponent(opts.modelId)}:generateContent`, {
       method: "POST",
       headers: { "x-goog-api-key": opts.apiKey, "Content-Type": "application/json" },
       body: JSON.stringify({
