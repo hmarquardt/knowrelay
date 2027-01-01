@@ -28,6 +28,7 @@ import {
   verifyUserSessionCookie,
 } from "./auth.ts";
 import {
+  acquireDistributedLock,
   adminAdjustUserCredit,
   adminUpdatePool,
   attachInteractionToReservation,
@@ -50,6 +51,7 @@ import {
   listOwnerUserPackages,
   listPublicUserPackages,
   reapExpiredLiveSessions,
+  releaseDistributedLock,
   reserveBudgetAtomic,
   settleReservationAtomic,
   updateUserPackageVisibility,
@@ -63,6 +65,8 @@ import {
   buildExtraTranslationPrompt,
   compileDraftToPackageAndView,
   computeActualExtractionCostUsd,
+  estimateEvidenceTranslationCallUsd,
+  estimateStructuralTranslationCallUsd,
   estimateVideoExtractionCost,
   EXTRA_TRANSLATION_RESPONSE_SCHEMA,
   isAllowedExtractionModel,
@@ -76,6 +80,7 @@ import {
 } from "./extraction.ts";
 import { EXTRACTION_SPEC } from "./generated/extractionSpec.ts";
 import {
+  collectEvidenceTranslationInput,
   collectEvidenceTranslations,
   evidenceHasSpokenTranscript,
   mergeEvidenceTranslationsIntoPackage,
@@ -146,6 +151,13 @@ const PROTECTED_CORE_PACKAGES = new Set([
 ]);
 
 const LIVE_MODEL_ALLOWLIST = new Set(["gemini-live-1", "gemini-live-duplex-1"]);
+
+// Same-isolate single-flight guard for owner-authorized evidence translation
+// backfills; D1 distributed locks cover cross-isolate concurrency.
+const evidenceTranslationInFlight = new Map<
+  string,
+  Promise<{ status: number; body: Record<string, unknown> }>
+>();
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
 const GEMINI_UPLOAD_BASE = "https://generativelanguage.googleapis.com/upload/v1beta";
 
@@ -233,6 +245,7 @@ interface CreateJobRecord {
   estimated_cost_usd: number;
   actual_cost_usd?: number;
   tokens?: { input_tokens: number; output_tokens: number; thinking_tokens: number };
+  translation_warnings?: string[];
   gemini_file_name?: string | null;
   gemini_file_uri?: string | null;
   gemini_file_state?: string | null;
@@ -669,6 +682,24 @@ function parseTargetLanguages(raw: unknown): string[] {
   return unique.length > 0 ? unique.slice(0, 4) : ["en"];
 }
 
+function countExtraStructuralTranslationLanguages(
+  sourceLanguage: string,
+  targetLanguages: string[],
+): number {
+  const primary = targetLanguages[0];
+  return targetLanguages.filter(
+    (lang) => lang !== primary && (sourceLanguage === "auto" || lang !== sourceLanguage),
+  ).length;
+}
+
+function countEvidenceTranslationLanguages(
+  sourceLanguage: string,
+  targetLanguages: string[],
+): number {
+  if (sourceLanguage === "auto") return targetLanguages.length;
+  return targetLanguages.filter((lang) => lang !== sourceLanguage).length;
+}
+
 function extractJsonText(candidateData: Record<string, unknown>): {
   text: string;
   finishReason: string | null;
@@ -1079,7 +1110,8 @@ export async function handleFetch(
       );
     }
     const safeFps = Number.isFinite(fps) && fps >= 0.2 && fps <= 2.0 ? fps : 1.0;
-    const extraLangs = targetLangs.filter((l) => l !== sourceLang && l !== targetLangs[0]).length;
+    const extraLangs = countExtraStructuralTranslationLanguages(sourceLang, targetLangs);
+    const evidenceTranslationLangs = countEvidenceTranslationLanguages(sourceLang, targetLangs);
     const estimate = estimateVideoExtractionCost({
       durationSeconds: durationS,
       modelId,
@@ -1087,6 +1119,7 @@ export async function handleFetch(
       fps: safeFps,
       includeAudio,
       extraTargetLanguagesCount: extraLangs,
+      evidenceTranslationLanguagesCount: evidenceTranslationLangs,
     });
     const userCredits = formatUserCredits(auth.user);
     const pool = await getGlobalPoolSummary(env.DB!);
@@ -1235,7 +1268,11 @@ export async function handleFetch(
       );
     }
 
-    const extraLangs = targetLanguages.filter((l) => l !== sourceLanguage && l !== targetLanguages[0]).length;
+    const extraLangs = countExtraStructuralTranslationLanguages(sourceLanguage, targetLanguages);
+    const evidenceTranslationLangs = countEvidenceTranslationLanguages(
+      sourceLanguage,
+      targetLanguages,
+    );
     const estimate = estimateVideoExtractionCost({
       durationSeconds: durationS,
       modelId: modelRaw,
@@ -1243,6 +1280,7 @@ export async function handleFetch(
       fps: safeFps,
       includeAudio: payload.audio_present !== false,
       extraTargetLanguagesCount: extraLangs,
+      evidenceTranslationLanguagesCount: evidenceTranslationLangs,
     });
     const userCredits = formatUserCredits(auth.user);
     const pool = await getGlobalPoolSummary(env.DB!);
@@ -1508,8 +1546,35 @@ export async function handleFetch(
       let totalThink = 0;
       let totalCostUsd = 0;
       let settled = false;
+      const translationWarnings: string[] = [];
+      const canReserveNextCall = (estimatedCallUsd: number): boolean =>
+        usdToMicros(totalCostUsd + estimatedCallUsd) <= reservedMicros;
 
       try {
+        const mainCallEstimate = estimateVideoExtractionCost({
+          durationSeconds: job.duration_seconds,
+          modelId: job.model_id,
+          mediaResolution: job.media_resolution,
+          fps: job.fps,
+          includeAudio: job.audio_present,
+        });
+        if (!canReserveNextCall(mainCallEstimate.total_estimated_cost_usd)) {
+          await settleReservationAtomic(env.DB!, {
+            reservationId: reserveId,
+            actualMicros: 0,
+            newStatus: "released",
+            note: "extract_insufficient_reserved_budget",
+          });
+          settled = true;
+          job.status = "failed";
+          job.error_message = "Reserved budget does not cover the extraction call.";
+          await writeJob(env.MEDIA_BUCKET, job);
+          return jsonResponse(
+            { error: "insufficient_reserved_budget", message: job.error_message },
+            402,
+            { previewMode, noIndex: true },
+          );
+        }
         const prompt = buildPromptForJob(job, primaryTarget);
         const genRes = await fetchImpl(`${GEMINI_API_BASE}/models/${job.model_id}:generateContent`, {
           method: "POST",
@@ -1618,23 +1683,43 @@ export async function handleFetch(
 
         const detectedSrc = String(baseCompiled.knowledgePackage.source_language || "und");
         const extraBundles: ExtraTranslationBundle[] = [];
+        const structuralCallEstimate = estimateStructuralTranslationCallUsd(job.model_id);
         for (const lang of extraTargets) {
           if (lang === detectedSrc) continue;
+          if (!canReserveNextCall(structuralCallEstimate)) {
+            translationWarnings.push(`insufficient_reserved_budget:structural:${lang}`);
+            continue;
+          }
           const txPrompt = buildExtraTranslationPrompt(baseCompiled.knowledgePackage, lang);
-          const txRes = await fetchImpl(`${GEMINI_API_BASE}/models/${job.model_id}:generateContent`, {
-            method: "POST",
-            headers: { "x-goog-api-key": env.GEMINI_API_KEY, "Content-Type": "application/json" },
-            body: JSON.stringify({
-              contents: [{ role: "user", parts: [{ text: txPrompt }] }],
-              generationConfig: {
-                responseMimeType: "application/json",
-                responseSchema: EXTRA_TRANSLATION_RESPONSE_SCHEMA,
-                maxOutputTokens: 8192,
-              },
-            }),
-          });
-          if (!txRes.ok) continue;
-          const txData = (await txRes.json()) as Record<string, unknown>;
+          let txRes: Response;
+          try {
+            txRes = await fetchImpl(`${GEMINI_API_BASE}/models/${job.model_id}:generateContent`, {
+              method: "POST",
+              headers: { "x-goog-api-key": env.GEMINI_API_KEY, "Content-Type": "application/json" },
+              body: JSON.stringify({
+                contents: [{ role: "user", parts: [{ text: txPrompt }] }],
+                generationConfig: {
+                  responseMimeType: "application/json",
+                  responseSchema: EXTRA_TRANSLATION_RESPONSE_SCHEMA,
+                  maxOutputTokens: 8192,
+                },
+              }),
+            });
+          } catch {
+            translationWarnings.push(`structural_translation_network_error:${lang}`);
+            continue;
+          }
+          if (!txRes.ok) {
+            translationWarnings.push(`structural_translation_http_${txRes.status}:${lang}`);
+            continue;
+          }
+          let txData: Record<string, unknown>;
+          try {
+            txData = (await txRes.json()) as Record<string, unknown>;
+          } catch {
+            translationWarnings.push(`structural_translation_invalid_response:${lang}`);
+            continue;
+          }
           const txUsage = extractUsageTokens(txData);
           const txCost = computeActualExtractionCostUsd(
             job.model_id,
@@ -1647,13 +1732,19 @@ export async function handleFetch(
           totalThink += txUsage.thinkingTokens;
           totalCostUsd = Number((totalCostUsd + txCost).toFixed(6));
           const txText = extractJsonText(txData).text;
-          if (txText) {
+          if (!txText) {
+            translationWarnings.push(`structural_translation_empty_output:${lang}`);
+            continue;
+          }
+          try {
             const parsedTx = JSON.parse(txText) as {
               task_title?: string;
               task_description?: string;
               items?: Array<{ kind?: string; id?: string; translated?: string }>;
             };
             extraBundles.push(parseExtraTranslationPayload(parsedTx, lang, job.model_id, nowIso));
+          } catch {
+            translationWarnings.push(`structural_translation_invalid_json:${lang}`);
           }
         }
 
@@ -1693,44 +1784,62 @@ export async function handleFetch(
             (lang) => lang && lang !== detectedSrc,
           );
           for (const lang of allTargets) {
-            if (missingEvidenceTranslationIds(viewEvidence as unknown as EvidenceForTranslation[], lang).length === 0) {
+            if (
+              missingEvidenceTranslationIds(
+                viewEvidence as unknown as EvidenceForTranslation[],
+                lang,
+              ).length === 0
+            ) {
               continue;
             }
-            try {
-              const generated = await requestEvidenceTranslations({
-                evidence: ((finalCompiled.appPackageView as Record<string, unknown>)
-                  .evidence_explorer || []) as unknown as EvidenceForTranslation[],
-                targetLanguage: lang,
-                modelId: job.model_id,
-                apiKey: env.GEMINI_API_KEY,
-                fetchImpl,
-                apiBase: GEMINI_API_BASE,
-                nowIso,
-              });
-              if (Object.keys(generated.entries).length > 0) {
-                mergeEvidenceTranslationsIntoView(
-                  finalCompiled.appPackageView as Record<string, unknown>,
-                  generated.entries,
-                  lang,
-                );
-                mergeEvidenceTranslationsIntoPackage(
-                  finalCompiled.knowledgePackage as Record<string, unknown>,
-                  generated.entries,
-                  lang,
-                );
-                const txCost = computeActualExtractionCostUsd(
-                  job.model_id,
-                  generated.usage.inputTokens,
-                  generated.usage.outputTokens,
-                  generated.usage.thinkingTokens,
-                );
-                totalIn += generated.usage.inputTokens;
-                totalOut += generated.usage.outputTokens;
-                totalThink += generated.usage.thinkingTokens;
-                totalCostUsd = Number((totalCostUsd + txCost).toFixed(6));
-              }
-            } catch {
-              // Extraction still succeeds; the lazy persisted translation endpoint can fill gaps later.
+            const translationEvidence = viewEvidence as unknown as EvidenceForTranslation[];
+            const translationItems = collectEvidenceTranslationInput(translationEvidence);
+            if (translationItems.length === 0) continue;
+            const evidenceCallEstimate = estimateEvidenceTranslationCallUsd(
+              job.model_id,
+              translationItems.length,
+            );
+            if (!canReserveNextCall(evidenceCallEstimate)) {
+              translationWarnings.push(`insufficient_reserved_budget:evidence:${lang}`);
+              continue;
+            }
+            const generated = await requestEvidenceTranslations({
+              evidence: translationEvidence,
+              targetLanguage: lang,
+              modelId: job.model_id,
+              apiKey: env.GEMINI_API_KEY,
+              fetchImpl,
+              apiBase: GEMINI_API_BASE,
+              nowIso,
+            });
+            const txCost = computeActualExtractionCostUsd(
+              job.model_id,
+              generated.usage.inputTokens,
+              generated.usage.outputTokens,
+              generated.usage.thinkingTokens,
+            );
+            totalIn += generated.usage.inputTokens;
+            totalOut += generated.usage.outputTokens;
+            totalThink += generated.usage.thinkingTokens;
+            totalCostUsd = Number((totalCostUsd + txCost).toFixed(6));
+            if (Object.keys(generated.entries).length > 0) {
+              mergeEvidenceTranslationsIntoView(
+                finalCompiled.appPackageView as Record<string, unknown>,
+                generated.entries,
+                lang,
+              );
+              mergeEvidenceTranslationsIntoPackage(
+                finalCompiled.knowledgePackage as Record<string, unknown>,
+                generated.entries,
+                lang,
+              );
+            }
+            if (!generated.ok || !generated.complete) {
+              translationWarnings.push(
+                `evidence_translation_${generated.ok ? "incomplete" : "failed"}:${lang}${
+                  generated.error ? `:${generated.error}` : ""
+                }`,
+              );
             }
           }
         }
@@ -1745,6 +1854,8 @@ export async function handleFetch(
           note: `extract=${job.package_id} langs=${extraTargets.length + 1}`,
         });
         settled = true;
+        job.translation_warnings =
+          translationWarnings.length > 0 ? translationWarnings : undefined;
 
         await env.MEDIA_BUCKET.put(
           `drafts/${job.job_id}/package.json`,
@@ -2298,134 +2409,387 @@ export async function handleFetch(
     });
   }
 
-  // On-demand, persisted literal evidence/transcript translations.
-  // The first visitor requesting a missing language triggers one Gemini translation
-  // call; the merged result is stored back into the R2 package view so subsequent
-  // visits and language toggles incur zero inference cost.
+  // Persisted literal evidence/transcript translations.
+  // GET is strictly read-only: it returns cached translations or an honest
+  // unavailable response and never calls Gemini or mutates R2/D1.
+  // POST is owner-authenticated + CSRF-protected, reserves D1 budget, accounts
+  // actual usage, settles atomically, and is single-flight/lock-protected.
   const evidenceTxMatch =
     /^\/api\/packages\/([a-z0-9][a-z0-9_-]{2,80})\/evidence-translations\/([A-Za-z0-9-]{2,16})$/.exec(path);
-  if (evidenceTxMatch && (request.method === "GET" || request.method === "POST")) {
+  if (evidenceTxMatch) {
     const slug = evidenceTxMatch[1];
     const lang = evidenceTxMatch[2];
-    if (!env.MEDIA_BUCKET) {
-      return jsonResponse({ error: "media_bucket_unavailable" }, 503, { previewMode, noIndex: true });
-    }
-    const userPkg =
-      env.DB && env.MEDIA_BUCKET ? await getUserPackage(env.DB, slug) : null;
-    if (userPkg && userPkg.visibility === "private") {
-      const auth = await resolveAuthenticatedUser(request, env);
-      if (!auth || (auth.user.google_sub !== userPkg.owner_sub && !auth.user.is_owner)) {
+
+    if (request.method === "GET") {
+      if (!env.MEDIA_BUCKET) {
+        return jsonResponse({ error: "media_bucket_unavailable" }, 503, { previewMode, noIndex: true });
+      }
+      const userPkg = env.DB && env.MEDIA_BUCKET ? await getUserPackage(env.DB, slug) : null;
+      if (userPkg && userPkg.visibility === "private") {
+        const auth = await resolveAuthenticatedUser(request, env);
+        if (!auth || (auth.user.google_sub !== userPkg.owner_sub && !auth.user.is_owner)) {
+          return jsonResponse({ error: "package_not_found", package_id: slug }, 404, {
+            previewMode,
+            noIndex: true,
+          });
+        }
+      }
+      const viewKey = userPkg ? userPkg.r2_view_key : `packages/${slug}.view.json`;
+      const viewObj = await env.MEDIA_BUCKET.get(viewKey);
+      if (!viewObj) {
         return jsonResponse({ error: "package_not_found", package_id: slug }, 404, {
           previewMode,
           noIndex: true,
         });
       }
-    }
-    const viewKey = userPkg ? userPkg.r2_view_key : `packages/${slug}.view.json`;
-    const packageKey = userPkg ? userPkg.r2_package_key : `packages/${slug}.package.json`;
-    const viewObj = await env.MEDIA_BUCKET.get(viewKey);
-    if (!viewObj) {
-      return jsonResponse({ error: "package_not_found", package_id: slug }, 404, {
-        previewMode,
-        noIndex: true,
-      });
-    }
-    const view = JSON.parse(await viewObj.text()) as Record<string, unknown>;
-    const languages = (view.languages || []) as Array<{ code?: string; is_source?: boolean }>;
-    const title = (view.title || {}) as { source_language?: string };
-    const sourceLang =
-      languages.find((l) => l.is_source)?.code || title.source_language || "und";
-    if (!languages.some((l) => l.code === lang)) {
+      const view = JSON.parse(await viewObj.text()) as Record<string, unknown>;
+      const languages = (view.languages || []) as Array<{ code?: string; is_source?: boolean }>;
+      const title = (view.title || {}) as { source_language?: string };
+      const sourceLang =
+        languages.find((l) => l.is_source)?.code || title.source_language || "und";
+      if (!languages.some((l) => l.code === lang)) {
+        return jsonResponse(
+          { error: "unsupported_language", message: `Language '${lang}' is not listed on this package.` },
+          400,
+          { previewMode, noIndex: true },
+        );
+      }
+      if (lang === sourceLang) {
+        return jsonResponse(
+          { error: "source_language_not_translatable", language: lang },
+          400,
+          { previewMode, noIndex: true },
+        );
+      }
+      const evidenceForTx = ((view.evidence_explorer || []) as Array<Record<string, unknown>>) as unknown as Array<
+        EvidenceForTranslation & { translations?: Record<string, EvidenceTranslationEntry> }
+      >;
+      const translations = collectEvidenceTranslations(evidenceForTx, lang);
+      if (!evidenceForTx.some((ev) => evidenceHasSpokenTranscript(ev))) {
+        return jsonResponse(
+          { language: lang, translations, complete: true, skipped: "no_spoken_transcript" },
+          200,
+          { previewMode, noIndex: true },
+        );
+      }
+      const missing = missingEvidenceTranslationIds(evidenceForTx, lang);
+      const complete = missing.length === 0;
       return jsonResponse(
-        { error: "unsupported_language", message: `Language '${lang}' is not listed on this package.` },
-        400,
-        { previewMode, noIndex: true },
-      );
-    }
-    if (lang === sourceLang) {
-      return jsonResponse(
-        { error: "source_language_not_translatable", language: lang },
-        400,
-        { previewMode, noIndex: true },
-      );
-    }
-    const evidence = (view.evidence_explorer || []) as Array<Record<string, unknown>>;
-    const evidenceForTx = evidence as unknown as Array<
-      EvidenceForTranslation & { translations?: Record<string, EvidenceTranslationEntry> }
-    >;
-    let entries = collectEvidenceTranslations(evidenceForTx, lang);
-    if (!evidenceForTx.some((ev) => evidenceHasSpokenTranscript(ev))) {
-      return jsonResponse(
-        { language: lang, translations: entries, complete: true, skipped: "no_spoken_transcript" },
+        {
+          language: lang,
+          translations,
+          complete,
+          unavailable: !complete,
+          ...(complete ? {} : { missing_ids: missing }),
+        },
         200,
         { previewMode, noIndex: true },
       );
     }
-    const missing = missingEvidenceTranslationIds(evidenceForTx, lang);
-    if (missing.length > 0) {
-      if (env.INFERENCE_ENABLED !== "true" || !env.GEMINI_API_KEY) {
-        return jsonResponse(
-          {
-            error: "evidence_translation_unavailable",
-            message: "Translation persistence requires enabled Gemini inference.",
-            missing_ids: missing,
+
+    if (request.method === "POST") {
+      const auth = await requireAuthenticatedUser(request, env, url.origin, previewMode, {
+        requireAdmin: true,
+      });
+      if (!auth.ok) return auth.res;
+      if (!env.MEDIA_BUCKET || !env.DB) {
+        return jsonResponse({ error: "storage_unavailable" }, 503, { previewMode, noIndex: true });
+      }
+      const flightKey = `${slug}:${lang}`;
+      let flight = evidenceTranslationInFlight.get(flightKey);
+      let joined = false;
+      if (flight) {
+        joined = true;
+      } else {
+        flight = (async (): Promise<{ status: number; body: Record<string, unknown> }> => {
+          const lockKey = `txlock:${slug}:${lang}`;
+          const lockAcquired = await acquireDistributedLock(env.DB!, lockKey, 180_000);
+          if (!lockAcquired) {
+            return {
+              status: 409,
+              body: {
+                error: "translation_in_progress",
+                message: "Another translation generation is already running for this package language.",
+                language: lang,
+              },
+            };
+          }
+          let reservationId: string | null = null;
+          let settled = false;
+          try {
+            const userPkgNow = await getUserPackage(env.DB!, slug);
+            const viewKey = userPkgNow ? userPkgNow.r2_view_key : `packages/${slug}.view.json`;
+            const packageKey = userPkgNow
+              ? userPkgNow.r2_package_key
+              : `packages/${slug}.package.json`;
+            const viewObj = await env.MEDIA_BUCKET!.get(viewKey);
+            if (!viewObj) {
+              return {
+                status: 404,
+                body: { error: "package_not_found", package_id: slug },
+              };
+            }
+            const view = JSON.parse(await viewObj.text()) as Record<string, unknown>;
+            const languages = (view.languages || []) as Array<{ code?: string; is_source?: boolean }>;
+            const title = (view.title || {}) as { source_language?: string };
+            const sourceLang =
+              languages.find((l) => l.is_source)?.code || title.source_language || "und";
+            if (!languages.some((l) => l.code === lang)) {
+              return {
+                status: 400,
+                body: {
+                  error: "unsupported_language",
+                  message: `Language '${lang}' is not listed on this package.`,
+                },
+              };
+            }
+            if (lang === sourceLang) {
+              return {
+                status: 400,
+                body: { error: "source_language_not_translatable", language: lang },
+              };
+            }
+            const evidence = (view.evidence_explorer || []) as Array<Record<string, unknown>>;
+            const evidenceForTx = evidence as unknown as Array<
+              EvidenceForTranslation & { translations?: Record<string, EvidenceTranslationEntry> }
+            >;
+            let translations = collectEvidenceTranslations(evidenceForTx, lang);
+            if (!evidenceForTx.some((ev) => evidenceHasSpokenTranscript(ev))) {
+              return {
+                status: 200,
+                body: {
+                  language: lang,
+                  translations,
+                  complete: true,
+                  skipped: "no_spoken_transcript",
+                },
+              };
+            }
+            const missing = missingEvidenceTranslationIds(evidenceForTx, lang);
+            if (missing.length === 0) {
+              return {
+                status: 200,
+                body: { language: lang, translations, complete: true, cached: true },
+              };
+            }
+            if (env.INFERENCE_ENABLED !== "true" || !env.GEMINI_API_KEY) {
+              return {
+                status: 503,
+                body: {
+                  error: "evidence_translation_unavailable",
+                  message: "Translation generation requires enabled Gemini inference.",
+                  missing_ids: missing,
+                },
+              };
+            }
+            const missingSet = new Set(missing);
+            const subset = evidence.filter((ev) => missingSet.has(String(ev.evidence_id)));
+            const onlySpokenOrVisual = subset.filter(
+              (ev) =>
+                evidenceHasSpokenTranscript(ev as unknown as EvidenceForTranslation) ||
+                Boolean(String(ev.visual_observation || "").trim()),
+            );
+            const items = collectEvidenceTranslationInput(
+              onlySpokenOrVisual as unknown as EvidenceForTranslation[],
+            );
+            if (items.length === 0) {
+              return {
+                status: 200,
+                body: {
+                  language: lang,
+                  translations,
+                  complete: false,
+                  unavailable: true,
+                  missing_ids: missing,
+                },
+              };
+            }
+            const modelId = "gemini-3.8-flash" as ExtractionModelId;
+            const estimatedCallUsd = estimateEvidenceTranslationCallUsd(modelId, items.length);
+            reservationId = `res_tx_${crypto.randomUUID().replaceAll("-", "").slice(0, 14)}`;
+            const resv = await reserveBudgetAtomic(env.DB!, {
+              reservationId,
+              googleSub: auth.user.google_sub,
+              kind: "ingest",
+              modelId,
+              reservedMicros: usdToMicros(estimatedCallUsd),
+              durationSeconds: 180,
+              packageId: slug,
+              note: `evidence_translation=${slug}:${lang}`,
+            });
+            if (!resv.ok) {
+              return {
+                status: resv.status,
+                body: { error: resv.code, message: resv.message, language: lang },
+              };
+            }
+            const generated = await requestEvidenceTranslations({
+              evidence: onlySpokenOrVisual as unknown as EvidenceForTranslation[],
+              targetLanguage: lang,
+              modelId,
+              apiKey: env.GEMINI_API_KEY,
+              fetchImpl,
+              apiBase: GEMINI_API_BASE,
+              nowIso: new Date().toISOString(),
+            });
+            const actualCostUsd = computeActualExtractionCostUsd(
+              modelId,
+              generated.usage.inputTokens,
+              generated.usage.outputTokens,
+              generated.usage.thinkingTokens,
+            );
+            const actualMicros = usdToMicros(actualCostUsd);
+            await settleReservationAtomic(env.DB!, {
+              reservationId,
+              actualMicros,
+              newStatus: actualMicros > 0 ? "settled" : "released",
+              inputTokens: generated.usage.inputTokens,
+              outputTokens: generated.usage.outputTokens,
+              thinkingTokens: generated.usage.thinkingTokens,
+              note: `evidence_translation=${slug}:${lang} ok=${generated.ok} complete=${generated.complete}${
+                generated.error ? ` error=${generated.error}` : ""
+              }`,
+            });
+            settled = true;
+            reservationId = null;
+            if (Object.keys(generated.entries).length > 0) {
+              // Re-read the latest objects before merging so concurrent package
+              // edits are never overwritten by a stale snapshot.
+              const latestViewObj = await env.MEDIA_BUCKET!.get(viewKey);
+              if (latestViewObj) {
+                const latestView = JSON.parse(await latestViewObj.text()) as Record<string, unknown>;
+                mergeEvidenceTranslationsIntoView(latestView, generated.entries, lang);
+                await env.MEDIA_BUCKET!.put(
+                  viewKey,
+                  JSON.stringify(latestView, null, 2) + "\n",
+                  { httpMetadata: { contentType: "application/json; charset=utf-8" } },
+                );
+              }
+              const latestPkgObj = await env.MEDIA_BUCKET!.get(packageKey);
+              if (latestPkgObj) {
+                const latestPkg = JSON.parse(await latestPkgObj.text()) as Record<string, unknown>;
+                mergeEvidenceTranslationsIntoPackage(latestPkg, generated.entries, lang);
+                await env.MEDIA_BUCKET!.put(
+                  packageKey,
+                  JSON.stringify(latestPkg, null, 2) + "\n",
+                  { httpMetadata: { contentType: "application/json; charset=utf-8" } },
+                );
+              }
+              const refreshViewObj = await env.MEDIA_BUCKET!.get(viewKey);
+              if (refreshViewObj) {
+                const refreshView = JSON.parse(await refreshViewObj.text()) as Record<string, unknown>;
+                const refreshEvidence = ((refreshView.evidence_explorer || []) as Array<
+                  Record<string, unknown>
+                >) as unknown as Array<
+                  EvidenceForTranslation & {
+                    translations?: Record<string, EvidenceTranslationEntry>;
+                  }
+                >;
+                translations = collectEvidenceTranslations(refreshEvidence, lang);
+                const remaining = missingEvidenceTranslationIds(refreshEvidence, lang);
+                const complete = remaining.length === 0;
+                if (!generated.ok) {
+                  return {
+                    status: 502,
+                    body: {
+                      error: "evidence_translation_failed",
+                      detail: generated.error || "unknown_error",
+                      language: lang,
+                      translations,
+                      complete,
+                      unavailable: !complete,
+                      usage: generated.usage,
+                      cost_usd: actualCostUsd,
+                    },
+                  };
+                }
+                return {
+                  status: 200,
+                  body: {
+                    language: lang,
+                    translations,
+                    complete,
+                    unavailable: !complete,
+                    ...(complete ? {} : { missing_ids: remaining }),
+                    generated: true,
+                    usage: generated.usage,
+                    cost_usd: actualCostUsd,
+                  },
+                };
+              }
+            }
+            if (!generated.ok) {
+              return {
+                status: 502,
+                body: {
+                  error: "evidence_translation_failed",
+                  detail: generated.error || "unknown_error",
+                  language: lang,
+                  translations,
+                  complete: false,
+                  unavailable: true,
+                  missing_ids: missing,
+                  usage: generated.usage,
+                  cost_usd: actualCostUsd,
+                },
+              };
+            }
+            return {
+              status: 200,
+              body: {
+                language: lang,
+                translations,
+                complete: generated.complete,
+                unavailable: !generated.complete,
+                ...(generated.complete ? {} : { missing_ids: missing }),
+                generated: true,
+                usage: generated.usage,
+                cost_usd: actualCostUsd,
+              },
+            };
+          } catch (err) {
+            if (reservationId && !settled) {
+              await settleReservationAtomic(env.DB!, {
+                reservationId,
+                actualMicros: 0,
+                newStatus: "released",
+                note: "evidence_translation_exception",
+              }).catch(() => {});
+            }
+            return {
+              status: 502,
+              body: {
+                error: "evidence_translation_failed",
+                detail: err instanceof Error ? err.message : "Translation request failed.",
+              },
+            };
+          } finally {
+            await releaseDistributedLock(env.DB!, lockKey).catch(() => {});
+          }
+        })();
+        evidenceTranslationInFlight.set(flightKey, flight);
+        void flight.then(
+          () => {
+            if (evidenceTranslationInFlight.get(flightKey) === flight) {
+              evidenceTranslationInFlight.delete(flightKey);
+            }
           },
-          503,
-          { previewMode, noIndex: true },
+          () => {
+            if (evidenceTranslationInFlight.get(flightKey) === flight) {
+              evidenceTranslationInFlight.delete(flightKey);
+            }
+          },
         );
       }
-      if (env.DB) {
-        const pool = await getGlobalPoolSummary(env.DB).catch(() => null);
-        if (pool?.inference_paused) {
-          return jsonResponse({ error: "inference_paused" }, 503, { previewMode, noIndex: true });
-        }
-      }
-      const missingSet = new Set(missing);
-      const subset = evidence.filter((ev) => missingSet.has(String(ev.evidence_id)));
-      const onlySpokenOrVisual = subset.filter(
-        (ev) =>
-          evidenceHasSpokenTranscript(ev as unknown as EvidenceForTranslation) ||
-          Boolean(String(ev.visual_observation || "").trim()),
+      const result = await flight;
+      return jsonResponse(
+        joined ? { ...result.body, deduplicated: true } : result.body,
+        result.status,
+        { previewMode, noIndex: true },
       );
-      try {
-        const generated = await requestEvidenceTranslations({
-          evidence: onlySpokenOrVisual as unknown as EvidenceForTranslation[],
-          targetLanguage: lang,
-          modelId: "gemini-3.8-flash",
-          apiKey: env.GEMINI_API_KEY,
-          fetchImpl,
-          apiBase: GEMINI_API_BASE,
-          nowIso: new Date().toISOString(),
-        });
-        mergeEvidenceTranslationsIntoView(view, generated.entries, lang);
-        entries = collectEvidenceTranslations(evidenceForTx, lang);
-        await env.MEDIA_BUCKET.put(viewKey, JSON.stringify(view, null, 2) + "\n", {
-          httpMetadata: { contentType: "application/json; charset=utf-8" },
-        });
-        const pkgObj = await env.MEDIA_BUCKET.get(packageKey);
-        if (pkgObj) {
-          const pkg = JSON.parse(await pkgObj.text()) as Record<string, unknown>;
-          mergeEvidenceTranslationsIntoPackage(pkg, generated.entries, lang);
-          await env.MEDIA_BUCKET.put(packageKey, JSON.stringify(pkg, null, 2) + "\n", {
-            httpMetadata: { contentType: "application/json; charset=utf-8" },
-          });
-        }
-      } catch (err) {
-        return jsonResponse(
-          {
-            error: "evidence_translation_failed",
-            message: err instanceof Error ? err.message : "Translation request failed.",
-          },
-          502,
-          { previewMode, noIndex: true },
-        );
-      }
     }
-    return jsonResponse(
-      { language: lang, translations: entries, complete: true },
-      200,
-      { previewMode, noIndex: true },
-    );
+
+    return jsonResponse({ error: "method_not_allowed" }, 405, { previewMode, noIndex: true });
   }
 
   if (path.startsWith("/api/packages/")) {

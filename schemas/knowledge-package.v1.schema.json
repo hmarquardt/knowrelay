@@ -701,6 +701,19 @@
           "description": "Faithful literal translation of the spoken excerpt; null when silent.",
           "title": "Literal Translation"
         },
+        "procedural_interpretation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional context-enhanced procedural interpretation kept separate from the faithful transcript translation and never presented as spoken words.",
+          "title": "Procedural Interpretation"
+        },
         "provenance": {
           "anyOf": [
             {

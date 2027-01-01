@@ -1,17 +1,20 @@
 /**
- * Faithful literal evidence/transcript translations for Beyond the Transcript.
+ * Faithful transcript translations for Beyond the Transcript.
  *
- * Shared by the Worker's one-time persisted translation endpoint, the extraction
- * pipeline, and offline maintenance tools. Prompts deliberately demand literal
- * renderings that preserve ambiguity and deictic visual references ("here",
- * "like this"), never technical/domain interpretation substituted for speech.
+ * Shared by the Worker's owner-authorized persisted translation workflow, the
+ * ingestion pipeline, and offline maintenance tools. Prompts preserve source
+ * wording, ambiguity, incomplete speech, repetitions, and deictic references
+ * ("here", "like this") while allowing justified domain vocabulary when the
+ * spoken transcript itself invokes that domain. Context-enhanced procedural
+ * interpretation is kept in a separate field, never substituted for speech.
  */
 
-export const EVIDENCE_TRANSLATION_PROMPT_VERSION = "evidence-translation-v1";
+export const EVIDENCE_TRANSLATION_PROMPT_VERSION = "evidence-translation-v2";
 
 export interface EvidenceTranslationEntry {
   language: string;
   literal_translation?: string | null;
+  procedural_interpretation?: string | null;
   visual_observation?: string | null;
   why_video_matters?: string | null;
   ambiguities?: string[];
@@ -55,6 +58,7 @@ export const EVIDENCE_TRANSLATION_RESPONSE_SCHEMA = {
         properties: {
           id: { type: "STRING" },
           literal_translation: { type: "STRING" },
+          procedural_interpretation: { type: "STRING" },
           visual_observation: { type: "STRING" },
           why_video_matters: { type: "STRING" },
           ambiguities: {
@@ -62,7 +66,13 @@ export const EVIDENCE_TRANSLATION_RESPONSE_SCHEMA = {
             items: { type: "STRING" },
           },
         },
-        required: ["id", "literal_translation", "visual_observation", "why_video_matters"],
+        required: [
+          "id",
+          "literal_translation",
+          "procedural_interpretation",
+          "visual_observation",
+          "why_video_matters",
+        ],
       },
     },
   },
@@ -157,20 +167,23 @@ export function buildEvidenceTranslationPrompt(
   items: EvidenceTranslationInputItem[],
   targetLanguage: string,
 ): string {
-  return `You produce faithful, literal translations of archival video evidence into BCP-47 language \`${targetLanguage}\`.
+  return `You translate spoken evidence from archival video demonstrations into BCP-47 language \`${targetLanguage}\`.
+Separate faithful transcript translation from context-enhanced procedural interpretation.
 
-STRICT RULES:
-1. For \`literal_translation\`, translate ONLY the spoken \`source_excerpt\` literally, word-for-word in natural phrasing.
-   - Preserve ambiguity, hedges, fragments, repetitions, unfinished sentences, and colloquial speech.
-   - Preserve deictic / visual references literally: "here", "there", "this one", "like this", "look", "see" must stay literal references to what is shown on screen — never invent what they point to.
-   - NEVER substitute a technical, horticultural, origami, or other domain interpretation for the literal words. Example: Portuguese "inglês simples" MUST translate literally as "simple English" (not "simple whip graft"). Example: "garfo" must remain "fork" in the literal transcript (not "scion").
-   - Do not add explanations, facts, steps, or corrections that were not spoken.
+RULES:
+1. \`literal_translation\` = faithful transcript translation of the spoken \`source_excerpt\` ONLY.
+   - Preserve the speaker's wording and meaning: ambiguity, hedges, fragments, repetitions, unfinished sentences, colloquial speech, and omitted visual details.
+   - Preserve deictic and visual references faithfully ("here", "there", "this one", "like this", "look", "see"). Never invent what a reference points to or add missing visual details.
+   - Use natural, accurate vocabulary. Standard domain vocabulary is allowed when the spoken transcript itself clearly invokes that domain and the term faithfully conveys the spoken sense (for example, in a grafting lesson that explicitly says "enxertia" and "garfagem", "grafting" or the accepted domain rendering may be appropriate rather than an obscure literal calque). Do not intentionally degrade translation quality or choose awkward literalisms to manufacture a contrast with multimodal video.
+   - Do not replace an ambiguous spoken term with a more confident technical explanation the speaker did not state. If a term is genuinely ambiguous, keep the closest faithful wording and record the ambiguity in \`ambiguities\`.
+   - Do not add procedural steps, explanations, facts, or corrections that were not spoken.
    - If no \`source_excerpt\` is present, return an empty string for \`literal_translation\`.
    - If the source excerpt is already in \`${targetLanguage}\`, return it unchanged.
-2. For \`visual_observation\`, translate the visible-action description faithfully into \`${targetLanguage}\` without adding unseen details.
-3. For \`why_video_matters\`, translate the supplied explanation faithfully into \`${targetLanguage}\`; return an empty string if none was provided.
-4. For \`ambiguities\`, list short notes in \`${targetLanguage}\` only when the literal wording has a genuine translation ambiguity; otherwise [].
-5. Keep every \`id\` unchanged.
+2. \`procedural_interpretation\` = optional concise context-enhanced procedural interpretation for a learner, clearly separate from \`literal_translation\`. It may use the visible/domain context to explain technical intent, but it must never be presented as a verbatim translation. Return an empty string if no enhancement is useful.
+3. \`visual_observation\` = faithful translation of the supplied visible-action description into \`${targetLanguage}\`, without adding unseen details.
+4. \`why_video_matters\` = faithful translation of the supplied explanation into \`${targetLanguage}\`; return an empty string if none was provided.
+5. \`ambiguities\` = short notes in \`${targetLanguage}\` when wording has a genuine translation ambiguity; otherwise [].
+6. Keep every \`id\` unchanged and return one item per input id.
 
 Items (JSON):
 ${JSON.stringify(items)}
@@ -182,6 +195,7 @@ export function parseEvidenceTranslationPayload(
     items?: Array<{
       id?: string;
       literal_translation?: string;
+      procedural_interpretation?: string;
       visual_observation?: string;
       why_video_matters?: string;
       ambiguities?: string[];
@@ -198,12 +212,14 @@ export function parseEvidenceTranslationPayload(
     prompt_version: EVIDENCE_TRANSLATION_PROMPT_VERSION,
     created_at: createdAt,
     review_status: "unreviewed" as const,
-    reviewer_note: "Automated literal model translation; requires bilingual review.",
+    reviewer_note:
+      "Automated transcript translation with separated procedural interpretation; requires bilingual review.",
   };
   for (const item of raw.items || []) {
     const id = String(item.id || "").trim();
     if (!id) continue;
     const lit = String(item.literal_translation || "").trim();
+    const interp = String(item.procedural_interpretation || "").trim();
     const vis = String(item.visual_observation || "").trim();
     const why = String(item.why_video_matters || "").trim();
     const ambiguities = Array.isArray(item.ambiguities)
@@ -212,6 +228,7 @@ export function parseEvidenceTranslationPayload(
     out[id] = {
       language,
       literal_translation: lit || null,
+      procedural_interpretation: interp || null,
       visual_observation: vis || null,
       why_video_matters: why || null,
       ambiguities,
@@ -282,6 +299,10 @@ function mergeEntryReusingExistingLiteral(
     ...next,
     language,
     literal_translation: existingLiteral || next.literal_translation || null,
+    procedural_interpretation:
+      (next.procedural_interpretation || "").trim()
+        ? next.procedural_interpretation
+        : previous?.procedural_interpretation || null,
     visual_observation:
       (next.visual_observation || "").trim() ? next.visual_observation : previous?.visual_observation || null,
     why_video_matters:
@@ -335,57 +356,32 @@ export function mergeEvidenceTranslationsIntoPackage(
   return updated;
 }
 
-/** Build translations for target view directly from an existing same-language view (no API). */
-export function seedTranslationsFromExistingTarget(
-  view: Record<string, unknown>,
-  language: string,
-  createdAt: string,
-): Record<string, EvidenceTranslationEntry> {
-  const out: Record<string, EvidenceTranslationEntry> = {};
-  const evidence = (view.evidence_explorer || []) as Array<Record<string, unknown>>;
-  const modelId = String(
-    ((view as { translation_model_id?: string }).translation_model_id as string) ||
-      "gemini-3.8-flash",
-  );
-  for (const ev of evidence) {
-    const id = String(ev.evidence_id || "");
-    if (!id) continue;
-    const src = (ev.source_excerpt as string | null) || null;
-    const gloss = (ev.english_gloss as string | null) || null;
-    const vis = (ev.visual_observation as string) || "";
-    const why = computeWhyVideoMatters({
-      evidence_id: id,
-      modality: String(ev.modality || ""),
-      excerpt_type: String(ev.excerpt_type || ""),
-      source_excerpt: src,
-      visual_observation: vis,
-      linked_action_ids: (ev.linked_action_ids as string[]) || [],
-    });
-    out[id] = {
-      language,
-      literal_translation: language === "en" ? gloss || src : src,
-      visual_observation: vis || null,
-      why_video_matters: why,
-      ambiguities: [],
-      provenance: {
-        generator_type: "model",
-        model_id: modelId,
-        prompt_version: EVIDENCE_TRANSLATION_PROMPT_VERSION,
-        created_at: createdAt,
-        review_status: "unreviewed",
-        reviewer_note: "Seeded from existing target-language evidence; requires bilingual review.",
-      },
-    };
-  }
-  return out;
-}
-
 export interface EvidenceTranslationUsage {
   inputTokens: number;
   outputTokens: number;
   thinkingTokens: number;
 }
 
+export interface EvidenceTranslationResult {
+  entries: Record<string, EvidenceTranslationEntry>;
+  usage: EvidenceTranslationUsage;
+  createdAt: string;
+  ok: boolean;
+  complete: boolean;
+  missingIds: string[];
+  finishReason: string | null;
+  error?: string;
+}
+
+function emptyUsage(): EvidenceTranslationUsage {
+  return { inputTokens: 0, outputTokens: 0, thinkingTokens: 0 };
+}
+
+/**
+ * Perform one Gemini translation call and return a metered result even for
+ * HTTP failures, malformed/empty outputs, or incomplete item coverage.
+ * Never throws for upstream/parse failures so callers can account usage.
+ */
 export async function requestEvidenceTranslations(opts: {
   evidence: EvidenceForTranslation[];
   targetLanguage: string;
@@ -395,14 +391,20 @@ export async function requestEvidenceTranslations(opts: {
   apiBase?: string;
   nowIso?: string;
   timeoutMs?: number;
-}): Promise<{
-  entries: Record<string, EvidenceTranslationEntry>;
-  usage: EvidenceTranslationUsage;
-  createdAt: string;
-}> {
+}): Promise<EvidenceTranslationResult> {
   const items = collectEvidenceTranslationInput(opts.evidence);
+  const createdAt = opts.nowIso || new Date().toISOString();
+  const allIds = items.map((item) => item.id);
   if (items.length === 0) {
-    return { entries: {}, usage: { inputTokens: 0, outputTokens: 0, thinkingTokens: 0 }, createdAt: opts.nowIso || new Date().toISOString() };
+    return {
+      entries: {},
+      usage: emptyUsage(),
+      createdAt,
+      ok: true,
+      complete: true,
+      missingIds: [],
+      finishReason: null,
+    };
   }
   const apiBase = opts.apiBase || "https://generativelanguage.googleapis.com/v1beta";
   const prompt = buildEvidenceTranslationPrompt(items, opts.targetLanguage);
@@ -422,13 +424,47 @@ export async function requestEvidenceTranslations(opts: {
       }),
       signal: controller.signal,
     });
+  } catch (err) {
+    return {
+      entries: {},
+      usage: emptyUsage(),
+      createdAt,
+      ok: false,
+      complete: false,
+      missingIds: allIds,
+      finishReason: null,
+      error: err instanceof Error ? err.message : "network_error",
+    };
   } finally {
     controller.clear();
   }
   if (!res.ok) {
-    throw new Error(`evidence_translation_failed_http_${res.status}`);
+    return {
+      entries: {},
+      usage: emptyUsage(),
+      createdAt,
+      ok: false,
+      complete: false,
+      missingIds: allIds,
+      finishReason: null,
+      error: `evidence_translation_failed_http_${res.status}`,
+    };
   }
-  const data = (await res.json()) as Record<string, unknown>;
+  let data: Record<string, unknown>;
+  try {
+    data = (await res.json()) as Record<string, unknown>;
+  } catch {
+    return {
+      entries: {},
+      usage: emptyUsage(),
+      createdAt,
+      ok: false,
+      complete: false,
+      missingIds: allIds,
+      finishReason: null,
+      error: "evidence_translation_invalid_json_response",
+    };
+  }
   const usageRaw = (data.usageMetadata || {}) as Record<string, unknown>;
   const usage: EvidenceTranslationUsage = {
     inputTokens: Number(usageRaw.promptTokenCount || 0) || 0,
@@ -439,27 +475,73 @@ export async function requestEvidenceTranslations(opts: {
     content?: { parts?: Array<{ text?: string }> };
     finishReason?: string;
   }>;
+  const finishReason = candidates[0]?.finishReason || null;
   const text = (candidates[0]?.content?.parts || [])
     .map((p) => (typeof p.text === "string" ? p.text : ""))
     .join("")
     .trim();
   if (!text) {
-    throw new Error(`evidence_translation_empty_output_${candidates[0]?.finishReason || "unknown"}`);
+    return {
+      entries: {},
+      usage,
+      createdAt,
+      ok: false,
+      complete: false,
+      missingIds: allIds,
+      finishReason,
+      error: `evidence_translation_empty_output_${finishReason || "unknown"}`,
+    };
   }
-  const parsed = JSON.parse(text) as {
+  let parsed: {
     items?: Array<{
       id?: string;
       literal_translation?: string;
+      procedural_interpretation?: string;
       visual_observation?: string;
       why_video_matters?: string;
       ambiguities?: string[];
     }>;
   };
-  const createdAt = opts.nowIso || new Date().toISOString();
+  try {
+    parsed = JSON.parse(text) as typeof parsed;
+  } catch {
+    return {
+      entries: {},
+      usage,
+      createdAt,
+      ok: false,
+      complete: false,
+      missingIds: allIds,
+      finishReason,
+      error: `evidence_translation_invalid_json_output_${finishReason || "unknown"}`,
+    };
+  }
+  const entries = parseEvidenceTranslationPayload(
+    parsed,
+    opts.targetLanguage,
+    opts.modelId,
+    createdAt,
+  );
+  const missingIds = items
+    .filter((item) => {
+      const entry = entries[item.id];
+      if (!entry) return true;
+      if (item.source_excerpt && !(entry.literal_translation || "").trim()) return true;
+      if (item.visual_observation && !(entry.visual_observation || "").trim()) return true;
+      if (item.why_video_matters && !(entry.why_video_matters || "").trim()) return true;
+      return false;
+    })
+    .map((item) => item.id);
+  const complete = missingIds.length === 0;
   return {
-    entries: parseEvidenceTranslationPayload(parsed, opts.targetLanguage, opts.modelId, createdAt),
+    entries,
     usage,
     createdAt,
+    ok: true,
+    complete,
+    missingIds,
+    finishReason,
+    ...(complete ? {} : { error: "evidence_translation_incomplete_output" }),
   };
 }
 

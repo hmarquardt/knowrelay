@@ -140,5 +140,5 @@ test("language pairs resolve dynamically and missing literal never falls back to
   assert.equal(resolveTargetLanguage(view, "es"), "fr");
   const moment = extractTacitMoments(view)[0];
   // No fr translation yet: must not substitute english_gloss technical wording.
-  assert.equal(resolveTranscriptText(moment, "fr", "es"), "");
+  assert.match(resolveTranscriptText(moment, "fr", "es"), /indisponible|unavailable/i);
 });

@@ -24,6 +24,17 @@ const NO_SPEECH_PLACEHOLDERS: Record<string, string> = {
   it: "(Nessuna istruzione parlata in questo intervallo)",
 };
 
+const TRANSLATION_UNAVAILABLE_PLACEHOLDERS: Record<string, string> = {
+  en: "Translation unavailable for this interval.",
+  "pt-BR": "Tradução indisponível para este intervalo.",
+  pt: "Tradução indisponível para este intervalo.",
+  es: "Traducción no disponible para este intervalo.",
+  fr: "Traduction indisponible pour cet intervalle.",
+  de: "Übersetzung für diesen Abschnitt nicht verfügbar.",
+  ja: "この区間の翻訳は利用できません。",
+  it: "Traduzione non disponibile per questo intervallo.",
+};
+
 export function languageDisplayName(code: string, view?: AppPackageView): string {
   const fromView = view?.languages.find(
     (l) => l.code.toLowerCase() === code.toLowerCase(),
@@ -96,6 +107,14 @@ export function noSpeechPlaceholder(lang: string): string {
   return NO_SPEECH_PLACEHOLDERS[lang] || NO_SPEECH_PLACEHOLDERS.en;
 }
 
+export function translationUnavailablePlaceholder(lang: string): string {
+  return (
+    TRANSLATION_UNAVAILABLE_PLACEHOLDERS[lang] ||
+    TRANSLATION_UNAVAILABLE_PLACEHOLDERS[lang.split("-")[0]] ||
+    TRANSLATION_UNAVAILABLE_PLACEHOLDERS.en
+  );
+}
+
 export function getEvidenceTranslation(
   moment: TacitMoment,
   lang: string,
@@ -128,9 +147,10 @@ export function resolveTranscriptText(
     const literal = translation?.literal_translation?.trim();
     if (literal) return literal;
     // Never silently substitute english_gloss/technical interpretation for the
-    // faithful literal translation when it is genuinely missing.
+    // faithful literal translation when it is genuinely missing. Public GET is
+    // read-only, so show an honest unavailable state rather than inferring.
     if (!moment.source_excerpt) return noSpeechPlaceholder(transcriptLang);
-    return "";
+    return translationUnavailablePlaceholder(transcriptLang);
   }
   return noSpeechPlaceholder(transcriptLang);
 }

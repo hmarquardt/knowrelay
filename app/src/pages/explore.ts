@@ -1242,6 +1242,14 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
       el.textContent = resolveTargetWhyVideoMatters(moment, targetLang);
     });
 
+    const missingTranslations = momentsMissingTargetTranslation(tacitMoments, targetLang).length;
+    panelEl.querySelectorAll<HTMLElement>("[data-tacit-translation-status]").forEach((el) => {
+      el.textContent =
+        missingTranslations > 0
+          ? `Translation unavailable for ${missingTranslations} interval${missingTranslations === 1 ? "" : "s"}.`
+          : "";
+    });
+
     // Preserve classes/selection/video state untouched; only re-align the anchored card
     // in case translated text changed its height.
     const anchorCard =
@@ -1308,6 +1316,11 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
     const sourceLabel = languageDisplayName(sourceLang, view);
     const targetLabel = languageDisplayName(targetLang, view);
     const activeLabel = languageDisplayName(activeTranscriptLang, view);
+    const missingTargetCount = momentsMissingTargetTranslation(tacitMoments, targetLang).length;
+    const translationStatus =
+      missingTargetCount > 0
+        ? `Translation unavailable for ${missingTargetCount} interval${missingTargetCount === 1 ? "" : "s"}.`
+        : "";
 
     const toggleHtml = showToggle
       ? `<div class="tacit-language-toolbar">
@@ -1316,6 +1329,7 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
             <button type="button" class="transcript-lang-btn${useSource ? " is-active" : ""}" data-transcript-mode="source" data-lang-code="${escapeHtml(sourceLang)}" aria-pressed="${useSource ? "true" : "false"}">${escapeHtml(sourceLabel)}</button>
             <button type="button" class="transcript-lang-btn${!useSource ? " is-active" : ""}" data-transcript-mode="target" data-lang-code="${escapeHtml(targetLang)}" aria-pressed="${!useSource ? "true" : "false"}">${escapeHtml(targetLabel)}</button>
           </div>
+          <span class="muted tacit-translation-status" data-tacit-translation-status role="status" aria-live="polite">${escapeHtml(translationStatus)}</span>
         </div>`
       : "";
 

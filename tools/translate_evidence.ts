@@ -18,9 +18,9 @@ import {
   buildEvidenceTranslationPrompt,
   collectEvidenceTranslationInput,
   missingEvidenceTranslationIds,
-  parseEvidenceTranslationPayload,
   mergeEvidenceTranslationsIntoPackage,
   mergeEvidenceTranslationsIntoView,
+  requestEvidenceTranslations,
   type EvidenceForTranslation,
   type EvidenceTranslationEntry,
 } from "../worker/src/evidenceTranslation.ts";
@@ -28,7 +28,6 @@ import { EXTRACTION_SPEC } from "../worker/src/generated/extractionSpec.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LEDGER_PATH = path.join(ROOT, "reports", "local", "evidence-translation-ledger.json");
-const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
 
 interface Args {
   dryRun: boolean;
@@ -318,86 +317,32 @@ async function main(): Promise<void> {
   if (!apiKey) throw new Error("BLOCKED: GEMINI_API_KEY unavailable.");
 
   for (const plan of plans) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 60_000);
-    let res: Response;
-    try {
-      res = await fetch(`${GEMINI_API_BASE}/models/${encodeURIComponent(args.model)}:generateContent`, {
-        method: "POST",
-        headers: { "x-goog-api-key": apiKey, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: plan.prompt }] }],
-          generationConfig: {
-            responseMimeType: "application/json",
-            responseSchema: {
-              type: "OBJECT",
-              properties: {
-                items: {
-                  type: "ARRAY",
-                  items: {
-                    type: "OBJECT",
-                    properties: {
-                      id: { type: "STRING" },
-                      literal_translation: { type: "STRING" },
-                      visual_observation: { type: "STRING" },
-                      why_video_matters: { type: "STRING" },
-                      ambiguities: { type: "ARRAY", items: { type: "STRING" } },
-                    },
-                    required: [
-                      "id",
-                      "literal_translation",
-                      "visual_observation",
-                      "why_video_matters",
-                    ],
-                  },
-                },
-              },
-              required: ["items"],
-            },
-            maxOutputTokens: 16384,
-          },
-        }),
-        signal: controller.signal,
-      });
-    } finally {
-      clearTimeout(timer);
-    }
-    if (!res.ok) {
-      throw new Error(`Gemini translation failed HTTP ${res.status} for ${plan.packageId}/${plan.language}`);
-    }
-    const data = (await res.json()) as Record<string, unknown>;
-    const candidates = (data.candidates || []) as Array<{
-      content?: { parts?: Array<{ text?: string }> };
-      finishReason?: string;
-    }>;
-    const text = (candidates[0]?.content?.parts || [])
-      .map((p) => (typeof p.text === "string" ? p.text : ""))
-      .join("")
-      .trim();
-    if (!text) throw new Error(`Empty translation output for ${plan.packageId}/${plan.language}`);
-    const parsed = JSON.parse(text) as { items?: Array<Record<string, unknown>> };
-    const nowIso = new Date().toISOString();
-    const entries = parseEvidenceTranslationPayload(parsed, plan.language, args.model, nowIso);
-    if (Object.keys(entries).length === 0) {
-      throw new Error(`No translation entries returned for ${plan.packageId}/${plan.language}`);
-    }
+    const result = await requestEvidenceTranslations({
+      evidence: plan.missingEvidence,
+      targetLanguage: plan.language,
+      modelId: args.model,
+      apiKey,
+      fetchImpl: fetch,
+    });
+    const nowIso = result.createdAt;
+    const entries = result.entries;
     for (const vf of plan.viewFiles) {
-      mergeEvidenceTranslationsIntoView(vf.data, entries, plan.language);
-      writeJson(vf.file, vf.data);
+      if (Object.keys(entries).length > 0) {
+        mergeEvidenceTranslationsIntoView(vf.data, entries, plan.language);
+        writeJson(vf.file, vf.data);
+      }
     }
     for (const pf of plan.packageFiles) {
-      mergeEvidenceTranslationsIntoPackage(pf.data, entries, plan.language);
-      writeJson(pf.file, pf.data);
+      if (Object.keys(entries).length > 0) {
+        mergeEvidenceTranslationsIntoPackage(pf.data, entries, plan.language);
+        writeJson(pf.file, pf.data);
+      }
     }
-    const usageRaw = (data.usageMetadata || {}) as Record<string, unknown>;
-    const inputTokens = Number(usageRaw.promptTokenCount || 0) || 0;
-    const outputTokens = Number(usageRaw.candidatesTokenCount || 0) || 0;
-    const thinkingTokens = Number(usageRaw.thoughtsTokenCount || 0) || 0;
     const rates = rateFor(args.model);
     const costUsd =
       Math.round(
-        ((inputTokens / 1_000_000) * rates.input +
-          ((outputTokens + thinkingTokens) / 1_000_000) * rates.output) *
+        ((result.usage.inputTokens / 1_000_000) * rates.input +
+          ((result.usage.outputTokens + result.usage.thinkingTokens) / 1_000_000) * rates.output) *
           1_000_000,
       ) / 1_000_000;
     ledger.entries.push({
@@ -405,12 +350,17 @@ async function main(): Promise<void> {
       package_id: plan.packageId,
       target_language: plan.language,
       model_id: args.model,
-      input_tokens: inputTokens,
-      output_tokens: outputTokens,
-      thinking_tokens: thinkingTokens,
+      input_tokens: result.usage.inputTokens,
+      output_tokens: result.usage.outputTokens,
+      thinking_tokens: result.usage.thinkingTokens,
       cost_usd: costUsd,
       estimated_cost_usd: plan.estimateUsd,
       missing_evidence_count: plan.missingEvidence.length,
+      ok: result.ok,
+      complete: result.complete,
+      missing_ids: result.missingIds,
+      finish_reason: result.finishReason,
+      ...(result.error ? { error: result.error } : {}),
     });
     ledger.request_count += 1;
     ledger.cumulative_spend_usd =
@@ -420,13 +370,26 @@ async function main(): Promise<void> {
       JSON.stringify({
         translated: `${plan.packageId}/${plan.language}`,
         entries: Object.keys(entries).length,
+        ok: result.ok,
+        complete: result.complete,
+        missing_ids: result.missingIds,
+        ...(result.error ? { error: result.error } : {}),
         cost_usd: costUsd,
         cumulative_spend_usd: ledger.cumulative_spend_usd,
       }),
     );
+    if (!result.ok) {
+      throw new Error(
+        `Translation call failed for ${plan.packageId}/${plan.language}: ${result.error || "unknown_error"}`,
+      );
+    }
+    if (!result.complete) {
+      throw new Error(
+        `Translation call incomplete for ${plan.packageId}/${plan.language}: missing ${result.missingIds.join(", ")}`,
+      );
+    }
   }
 }
-
 main().catch((err) => {
   console.error(err instanceof Error ? err.message : String(err));
   process.exit(1);

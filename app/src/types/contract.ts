@@ -43,8 +43,10 @@ export interface LocalizedText {
 
 export interface EvidenceTranslationEntry {
   language: string;
-  /** Faithful literal translation of source_excerpt (never a technical reinterpretation). */
+  /** Faithful transcript translation of source_excerpt. */
   literal_translation?: string | null;
+  /** Context-enhanced procedural interpretation, kept separate from the transcript. */
+  procedural_interpretation?: string | null;
   /** Target-language rendering of the visible action observation. */
   visual_observation?: string | null;
   /** Target-language explanation of why this video moment matters. */

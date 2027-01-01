@@ -600,6 +600,39 @@ export async function consumeOAuthState(
   return { nonce: row.nonce, code_verifier: row.code_verifier, return_to: row.return_to };
 }
 
+/**
+ * Short-lived distributed lock built on the existing primary-key table, used to
+ * serialize owner-authorized translation backfills across Worker isolates so
+ * concurrent requests cannot duplicate paid calls or overwrite newer R2 data.
+ */
+export async function acquireDistributedLock(
+  db: D1DatabaseLike,
+  key: string,
+  ttlMs: number,
+  nowMs = Date.now(),
+): Promise<boolean> {
+  await db
+    .prepare("DELETE FROM oauth_states WHERE state = ? AND expires_at_ms <= ?")
+    .bind(key, nowMs)
+    .run();
+  try {
+    await db
+      .prepare(
+        `INSERT INTO oauth_states (state, nonce, code_verifier, return_to, created_at_ms, expires_at_ms)
+         VALUES (?, 'translation_lock', 'translation_lock', 'translation_lock', ?, ?)`,
+      )
+      .bind(key, nowMs, nowMs + Math.max(5_000, ttlMs))
+      .run();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function releaseDistributedLock(db: D1DatabaseLike, key: string): Promise<void> {
+  await db.prepare("DELETE FROM oauth_states WHERE state = ?").bind(key).run();
+}
+
 // ---------- User package library helpers ----------
 
 export async function insertUserPackage(db: D1DatabaseLike, row: UserPackageRow): Promise<void> {

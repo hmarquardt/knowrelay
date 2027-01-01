@@ -29,11 +29,64 @@ export interface CostEstimateResult {
   output_cost_usd: number;
   extra_languages_count: number;
   extra_translation_cost_usd: number;
+  structural_translation_cost_usd: number;
+  evidence_translation_languages_count: number;
+  evidence_translation_expected_items: number;
+  evidence_translation_cost_usd: number;
   total_estimated_cost_usd: number;
   pricing_note: string;
 }
 
 export const EXTRA_LANGUAGE_ESTIMATE_USD = 0.008;
+
+// Conservative text-call allowances for structured translation requests.
+// Reserved before each paid call so literal evidence translation can never be
+// an unmetered add-on to video extraction.
+export const EVIDENCE_TRANSLATION_BASE_INPUT_TOKENS = 500;
+export const EVIDENCE_TRANSLATION_INPUT_TOKENS_PER_ITEM = 150;
+export const EVIDENCE_TRANSLATION_BASE_OUTPUT_TOKENS = 2000;
+export const EVIDENCE_TRANSLATION_OUTPUT_TOKENS_PER_ITEM = 400;
+export const STRUCTURAL_TRANSLATION_INPUT_TOKENS = 2500;
+export const STRUCTURAL_TRANSLATION_OUTPUT_TOKENS = 4000;
+
+export function estimateExpectedEvidenceCount(durationSeconds: number): number {
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return 1;
+  return Math.max(1, Math.min(120, Math.ceil(durationSeconds / 3)));
+}
+
+function textCallCostUsd(
+  modelId: ExtractionModelId,
+  inputTokens: number,
+  outputTokens: number,
+): number {
+  const rate = EXTRACTION_SPEC.model_rates_usd_per_1m[modelId];
+  if (!rate) throw new Error(`Unknown model_id '${modelId}'.`);
+  return round6(
+    (inputTokens / 1_000_000) * rate.input_usd_per_1m +
+      (outputTokens / 1_000_000) * rate.output_usd_per_1m,
+  );
+}
+
+export function estimateStructuralTranslationCallUsd(modelId: ExtractionModelId): number {
+  return textCallCostUsd(
+    modelId,
+    STRUCTURAL_TRANSLATION_INPUT_TOKENS,
+    STRUCTURAL_TRANSLATION_OUTPUT_TOKENS,
+  );
+}
+
+export function estimateEvidenceTranslationCallUsd(
+  modelId: ExtractionModelId,
+  evidenceItemCount: number,
+): number {
+  const items = Math.max(1, Math.floor(evidenceItemCount));
+  return textCallCostUsd(
+    modelId,
+    EVIDENCE_TRANSLATION_BASE_INPUT_TOKENS + items * EVIDENCE_TRANSLATION_INPUT_TOKENS_PER_ITEM,
+    EVIDENCE_TRANSLATION_BASE_OUTPUT_TOKENS +
+      items * EVIDENCE_TRANSLATION_OUTPUT_TOKENS_PER_ITEM,
+  );
+}
 
 export const ALLOWED_EXTRACTION_MODELS = new Set<string>(
   Object.keys(EXTRACTION_SPEC.model_rates_usd_per_1m),
@@ -68,6 +121,8 @@ export function estimateVideoExtractionCost(params: {
   promptTokens?: number;
   expectedOutputTokens?: number;
   extraTargetLanguagesCount?: number;
+  evidenceTranslationLanguagesCount?: number;
+  expectedEvidenceCount?: number;
 }): CostEstimateResult {
   const {
     durationSeconds,
@@ -78,6 +133,8 @@ export function estimateVideoExtractionCost(params: {
     promptTokens = 3000,
     expectedOutputTokens = 8000,
     extraTargetLanguagesCount = 0,
+    evidenceTranslationLanguagesCount = 0,
+    expectedEvidenceCount = estimateExpectedEvidenceCount(durationSeconds),
   } = params;
   if (!(durationSeconds > 0)) {
     throw new Error("duration_seconds must be positive.");
@@ -102,7 +159,15 @@ export function estimateVideoExtractionCost(params: {
   const inputCostUsd = (totalInputTokens / 1_000_000) * rate.input_usd_per_1m;
   const outputCostUsd = (expectedOutputTokens / 1_000_000) * rate.output_usd_per_1m;
   const extraCount = Math.max(0, Math.floor(extraTargetLanguagesCount));
-  const extraTranslationUsd = extraCount * EXTRA_LANGUAGE_ESTIMATE_USD;
+  const structuralTranslationUsd = round6(
+    extraCount * estimateStructuralTranslationCallUsd(modelId),
+  );
+  const evidenceTranslationCount = Math.max(0, Math.floor(evidenceTranslationLanguagesCount));
+  const evidenceItems = Math.max(1, Math.floor(expectedEvidenceCount));
+  const evidenceTranslationUsd = round6(
+    evidenceTranslationCount * estimateEvidenceTranslationCallUsd(modelId, evidenceItems),
+  );
+  const extraTranslationUsd = round6(structuralTranslationUsd + evidenceTranslationUsd);
   const totalUsd = round6(inputCostUsd + outputCostUsd + extraTranslationUsd);
 
   return {
@@ -118,7 +183,11 @@ export function estimateVideoExtractionCost(params: {
     input_cost_usd: round6(inputCostUsd),
     output_cost_usd: round6(outputCostUsd),
     extra_languages_count: extraCount,
-    extra_translation_cost_usd: round6(extraTranslationUsd),
+    extra_translation_cost_usd: extraTranslationUsd,
+    structural_translation_cost_usd: structuralTranslationUsd,
+    evidence_translation_languages_count: evidenceTranslationCount,
+    evidence_translation_expected_items: evidenceItems,
+    evidence_translation_cost_usd: evidenceTranslationUsd,
     total_estimated_cost_usd: totalUsd,
     pricing_note: rate.pricing_note,
   };
@@ -518,6 +587,7 @@ export interface WireDraftPackage {
 export interface ExtraTranslationBundle {
   language: string;
   model_id: string;
+  prompt_version?: string;
   created_at: string;
   task_title?: string;
   task_description?: string;
@@ -640,6 +710,7 @@ export function parseExtraTranslationPayload(
   const bundle: ExtraTranslationBundle = {
     language,
     model_id: modelId,
+    prompt_version: "extra-translation-v1",
     created_at: createdAt,
     task_title: raw.task_title?.trim(),
     task_description: raw.task_description?.trim(),
@@ -829,7 +900,7 @@ export function attachExtraTranslationsToPackage(
     const prov = {
       generator_type: "model",
       model_id: b.model_id,
-      prompt_version: EXTRACTION_SPEC.prompt_version,
+      prompt_version: b.prompt_version || EXTRACTION_SPEC.prompt_version,
       created_at: b.created_at,
       review_status: "unreviewed",
       reviewer_note: "Automated model translation; requires bilingual review.",

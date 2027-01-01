@@ -423,6 +423,10 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
           expected_output_tokens: number;
           extra_languages_count: number;
           extra_translation_cost_usd: number;
+          structural_translation_cost_usd?: number;
+          evidence_translation_languages_count?: number;
+          evidence_translation_expected_items?: number;
+          evidence_translation_cost_usd?: number;
           total_estimated_cost_usd: number;
           pricing_note: string;
         };
@@ -462,7 +466,8 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
           <div><dt>Audio tokens</dt><dd class="mono">${e.audio_tokens.toLocaleString()}</dd></div>
           <div><dt>Total input (incl. prompt)</dt><dd class="mono">${e.total_input_tokens.toLocaleString()}</dd></div>
           <div><dt>Max output allowance</dt><dd class="mono">${e.expected_output_tokens.toLocaleString()}</dd></div>
-          ${e.extra_languages_count > 0 ? `<div><dt>Extra translations (${e.extra_languages_count})</dt><dd class="mono">~$${e.extra_translation_cost_usd.toFixed(4)}</dd></div>` : ""}
+          ${e.extra_languages_count > 0 ? `<div><dt>Structural translations (${e.extra_languages_count})</dt><dd class="mono">~$${(e.structural_translation_cost_usd ?? 0).toFixed(4)}</dd></div>` : ""}
+          ${(e.evidence_translation_languages_count ?? 0) > 0 ? `<div><dt>Literal evidence translations (${e.evidence_translation_languages_count} lang${e.evidence_translation_languages_count === 1 ? "" : "s"} × ~${e.evidence_translation_expected_items ?? 0} items)</dt><dd class="mono">~$${(e.evidence_translation_cost_usd ?? 0).toFixed(4)}</dd></div>` : ""}
           <div class="est-total"><dt>Conservative ceiling</dt><dd class="mono">$${e.total_estimated_cost_usd.toFixed(4)}</dd></div>
           <div><dt>Your remaining credit</dt><dd class="mono">$${userRem.toFixed(4)} / $${b.ceiling_usd.toFixed(2)}</dd></div>
           <div><dt>Demo pool remaining</dt><dd class="mono">$${poolRem.toFixed(4)} / $${poolLim.toFixed(2)}</dd></div>

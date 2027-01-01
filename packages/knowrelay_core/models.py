@@ -139,6 +139,13 @@ class EvidenceTranslation(_StrictModel):
         default=None,
         description="Faithful literal translation of the spoken excerpt; null when silent.",
     )
+    procedural_interpretation: str | None = Field(
+        default=None,
+        description=(
+            "Optional context-enhanced procedural interpretation kept separate from the "
+            "faithful transcript translation and never presented as spoken words."
+        ),
+    )
     visual_observation: str | None = Field(
         default=None,
         description="Target-language rendering of the visible action observation.",

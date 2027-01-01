@@ -6,6 +6,7 @@ import test from "node:test";
 import { __clearJwksCacheForTests, mintUserSessionCookieValue, toBase64Url } from "../src/auth.ts";
 import { reapExpiredLiveSessions } from "../src/db.ts";
 import { handleFetch } from "../src/index.ts";
+import { requestEvidenceTranslations } from "../src/evidenceTranslation.ts";
 
 const OWNER_TOKEN = ["owner", "mock", "value", "0123456789abcdef"].join("-");
 const SESSION_SECRET = ["session", "hmac", "secret", "9876543210fedcba"].join("-");
@@ -779,108 +780,760 @@ test("admin dashboard authorization, enriched metrics, inference pause, and sess
   assert.equal(resumedLive.status, 201);
 });
 
-test("evidence translation endpoint generates once, persists literal translations, and reuses cache", async () => {
-  const baseView = {
-    package_id: "demo-grafting-01",
-    title: { source_language: "pt-BR", source_text: "Enxertia", translations: {} },
-    languages: [
-      { code: "pt-BR", is_source: true, display_label: "Português (Brasil)" },
-      { code: "en", is_source: false, display_label: "English" },
-    ],
-    evidence_explorer: [
-      {
-        evidence_id: "ev_1",
-        media_id: "m1",
-        start_ms: 1000,
-        end_ms: 5000,
-        timestamp_label: "00:01–00:05",
-        modality: "audiovisual",
-        epistemic_status: "spoken_instruction",
-        excerpt_type: "verbatim_quotation",
-        source_excerpt: "Inglês simples, você pega aqui, ó.",
-        english_gloss: "Simple whip graft, you take it here, look.",
-        visual_observation: "Demonstrator slices a diagonal bevel with a razor blade.",
-        linked_action_ids: ["act_1"],
-        linked_claim_ids: [],
-      },
-    ],
-  };
-  const bucket = createInMemoryBucket({
-    "packages/demo-grafting-01.view.json": JSON.stringify(baseView),
-  });
-  const env = makeEnv({ MEDIA_BUCKET: bucket });
-  let calls = 0;
-  const fakeFetch = async (url) => {
-    calls += 1;
+const TRANSLATION_VIEW_BASE = {
+  package_id: "demo-grafting-01",
+  title: { source_language: "pt-BR", source_text: "Enxertia", translations: {} },
+  languages: [
+    { code: "pt-BR", is_source: true, display_label: "Português (Brasil)" },
+    { code: "en", is_source: false, display_label: "English" },
+  ],
+  evidence_explorer: [
+    {
+      evidence_id: "ev_1",
+      media_id: "m1",
+      start_ms: 1000,
+      end_ms: 5000,
+      timestamp_label: "00:01–00:05",
+      modality: "audiovisual",
+      epistemic_status: "spoken_instruction",
+      excerpt_type: "verbatim_quotation",
+      source_excerpt: "Inglês simples, você pega aqui, ó.",
+      english_gloss: "Simple whip graft, you take it here, look.",
+      visual_observation: "Demonstrator slices a diagonal bevel with a razor blade.",
+      linked_action_ids: ["act_1"],
+      linked_claim_ids: [],
+    },
+  ],
+};
+
+const COMPLETE_TRANSLATION = {
+  language: "en",
+  literal_translation: "Simple English, you take here, look.",
+  procedural_interpretation:
+    "In this grafting lesson, the speaker names the simple-English (simple whip) graft.",
+  visual_observation: "Demonstrator slices a diagonal bevel with a razor blade.",
+  why_video_matters:
+    "Speech points visually (“here / like this / ó”). Shows exact spatial geometry, angle, or alignment that words alone leave vague.",
+  ambiguities: [],
+  provenance: {
+    generator_type: "model",
+    model_id: "gemini-3.8-flash",
+    prompt_version: "evidence-translation-v2",
+    created_at: "2027-01-01T00:00:00Z",
+    review_status: "unreviewed",
+    reviewer_note: "Test fixture.",
+  },
+};
+
+function mockTranslationFetch(counter, options = {}) {
+  return async (url) => {
+    counter.calls += 1;
     assert.match(String(url), /gemini-3\.8-flash:generateContent/);
+    if (options.delayMs) await new Promise((resolve) => setTimeout(resolve, options.delayMs));
+    if (options.httpStatus && options.httpStatus !== 200) {
+      return new Response("upstream failure", { status: options.httpStatus });
+    }
+    const text = options.rawText !== undefined
+      ? options.rawText
+      : JSON.stringify({
+          items: options.items || [
+            {
+              id: "ev_1",
+              literal_translation: COMPLETE_TRANSLATION.literal_translation,
+              procedural_interpretation: COMPLETE_TRANSLATION.procedural_interpretation,
+              visual_observation: COMPLETE_TRANSLATION.visual_observation,
+              why_video_matters: COMPLETE_TRANSLATION.why_video_matters,
+              ambiguities: [],
+            },
+          ],
+        });
     return new Response(
       JSON.stringify({
         candidates: [
           {
-            content: {
-              parts: [
-                {
-                  text: JSON.stringify({
-                    items: [
-                      {
-                        id: "ev_1",
-                        literal_translation: "Simple English, you take here, look.",
-                        visual_observation:
-                          "Demonstrator slices a diagonal bevel with a razor blade.",
-                        why_video_matters:
-                          "Speech points visually (“here / like this / ó”). Shows exact spatial geometry, angle, or alignment that words alone leave vague.",
-                        ambiguities: [],
-                      },
-                    ],
-                  }),
-                },
-              ],
-            },
-            finishReason: "STOP",
+            content: { parts: [{ text }] },
+            finishReason: options.finishReason || "STOP",
           },
         ],
-        usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 80, thoughtsTokenCount: 0 },
+        usageMetadata: {
+          promptTokenCount: options.inputTokens ?? 100,
+          candidatesTokenCount: options.outputTokens ?? 80,
+          thoughtsTokenCount: options.thinkingTokens ?? 0,
+        },
       }),
       { status: 200 },
     );
   };
+}
+
+function ownerHeaders(cookie) {
+  return {
+    Origin: ORIGIN,
+    "X-KnowRelay-CSRF": "1",
+    Cookie: cookie,
+    "Content-Type": "application/json",
+  };
+}
+
+test("anonymous GET returns cached evidence translations without inference or R2 writes", async () => {
+  const cachedView = {
+    ...TRANSLATION_VIEW_BASE,
+    evidence_explorer: [
+      {
+        ...TRANSLATION_VIEW_BASE.evidence_explorer[0],
+        translations: { en: COMPLETE_TRANSLATION },
+      },
+    ],
+  };
+  const bucket = createInMemoryBucket({
+    "packages/demo-grafting-01.view.json": JSON.stringify(cachedView),
+  });
+  let putCount = 0;
+  const origPut = bucket.put.bind(bucket);
+  bucket.put = async (...args) => {
+    putCount += 1;
+    return origPut(...args);
+  };
+  const env = makeEnv({ MEDIA_BUCKET: bucket });
+  const counter = { calls: 0 };
+  const fakeFetch = async () => {
+    counter.calls += 1;
+    throw new Error("inference must not be called on anonymous GET");
+  };
+  const res = await handleFetch(
+    new Request(`${ORIGIN}/api/packages/demo-grafting-01/evidence-translations/en`),
+    env,
+    fakeFetch,
+  );
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.complete, true);
+  assert.equal(body.unavailable, false);
+  assert.equal(body.translations.ev_1.literal_translation, "Simple English, you take here, look.");
+  assert.equal(counter.calls, 0);
+  assert.equal(putCount, 0);
+  const stored = JSON.parse(await bucket.get("packages/demo-grafting-01.view.json").then((o) => o.text()));
+  assert.deepEqual(stored, cachedView);
+});
+
+test("anonymous GET cache miss returns honest unavailable state with zero inference and zero writes", async () => {
+  const initial = JSON.stringify(TRANSLATION_VIEW_BASE);
+  const bucket = createInMemoryBucket({
+    "packages/demo-grafting-01.view.json": initial,
+  });
+  let putCount = 0;
+  const origPut = bucket.put.bind(bucket);
+  bucket.put = async (...args) => {
+    putCount += 1;
+    return origPut(...args);
+  };
+  const env = makeEnv({ MEDIA_BUCKET: bucket });
+  const counter = { calls: 0 };
+  const fakeFetch = async () => {
+    counter.calls += 1;
+    throw new Error("inference must not be called on anonymous GET cache miss");
+  };
+  const res = await handleFetch(
+    new Request(`${ORIGIN}/api/packages/demo-grafting-01/evidence-translations/en`),
+    env,
+    fakeFetch,
+  );
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.complete, false);
+  assert.equal(body.unavailable, true);
+  assert.deepEqual(body.missing_ids, ["ev_1"]);
+  assert.deepEqual(body.translations, {});
+  assert.equal(counter.calls, 0);
+  assert.equal(putCount, 0);
+  const storedText = await bucket.get("packages/demo-grafting-01.view.json").then((o) => o.text());
+  assert.equal(storedText, initial);
+  const ledger = await env.DB.prepare("SELECT COUNT(*) AS cnt FROM usage_ledger").first();
+  assert.equal(Number(ledger.cnt), 0);
+});
+
+test("owner POST evidence translation enforces auth/CSRF, meters usage, persists once, and preserves source wording", async () => {
+  const baseView = JSON.parse(JSON.stringify(TRANSLATION_VIEW_BASE));
+  const bucket = createInMemoryBucket({
+    "packages/demo-grafting-01.view.json": JSON.stringify(baseView),
+  });
+  const env = makeEnv({
+    MEDIA_BUCKET: bucket,
+    KNOWRELAY_OWNER_EMAIL: "boss@example.org",
+  });
+  const ownerCookie = await createTestUserCookie(env, "sub-boss", "boss@example.org", "Boss");
+  const counter = { calls: 0 };
+  const fakeFetch = mockTranslationFetch(counter, { inputTokens: 220, outputTokens: 130, thinkingTokens: 40 });
+
+  // Unauthenticated rejected before any paid call.
+  const unauth = await handleFetch(
+    new Request(`${ORIGIN}/api/packages/demo-grafting-01/evidence-translations/en`, {
+      method: "POST",
+      headers: { Origin: ORIGIN, "X-KnowRelay-CSRF": "1", "Content-Type": "application/json" },
+      body: "{}",
+    }),
+    env,
+    fakeFetch,
+  );
+  assert.equal(unauth.status, 401);
+  assert.equal(counter.calls, 0);
+
+  // Authenticated session without CSRF rejected.
+  const noCsrf = await handleFetch(
+    new Request(`${ORIGIN}/api/packages/demo-grafting-01/evidence-translations/en`, {
+      method: "POST",
+      headers: { Cookie: ownerCookie, "Content-Type": "application/json" },
+      body: "{}",
+    }),
+    env,
+    fakeFetch,
+  );
+  assert.equal(noCsrf.status, 403);
+  assert.equal(counter.calls, 0);
 
   const first = await handleFetch(
-    new Request(`${ORIGIN}/api/packages/demo-grafting-01/evidence-translations/en`),
+    new Request(`${ORIGIN}/api/packages/demo-grafting-01/evidence-translations/en`, {
+      method: "POST",
+      headers: ownerHeaders(ownerCookie),
+      body: "{}",
+    }),
     env,
     fakeFetch,
   );
   assert.equal(first.status, 200);
   const firstJson = await first.json();
-  assert.equal(firstJson.language, "en");
+  assert.equal(firstJson.complete, true);
+  assert.equal(firstJson.generated, true);
+  assert.equal(firstJson.translations.ev_1.literal_translation, "Simple English, you take here, look.");
+  assert.equal(firstJson.translations.ev_1.procedural_interpretation, COMPLETE_TRANSLATION.procedural_interpretation);
+  assert.equal(firstJson.translations.ev_1.provenance.prompt_version, "evidence-translation-v2");
+  assert.equal(counter.calls, 1);
+
+  const stored = JSON.parse(await bucket.get("packages/demo-grafting-01.view.json").then((o) => o.text()));
+  assert.equal(stored.evidence_explorer[0].source_excerpt, baseView.evidence_explorer[0].source_excerpt);
   assert.equal(
-    firstJson.translations.ev_1.literal_translation,
+    stored.evidence_explorer[0].translations.en.literal_translation,
     "Simple English, you take here, look.",
   );
-  assert.equal(calls, 1);
 
-  // Persisted into R2 package view
-  const persisted = JSON.parse(await bucket.get("packages/demo-grafting-01.view.json").then((o) => o.text()));
-  assert.equal(
-    persisted.evidence_explorer[0].translations.en.literal_translation,
-    "Simple English, you take here, look.",
-  );
+  const ledgerRow = await env.DB.prepare(
+    "SELECT l.kind AS kind, l.model_id AS model_id, l.input_tokens AS input_tokens, l.output_tokens AS output_tokens, l.thinking_tokens AS thinking_tokens, l.cost_micros AS cost_micros, r.status AS status FROM usage_ledger l JOIN reservations r ON r.reservation_id = l.reservation_id WHERE l.note LIKE 'evidence_translation=%'",
+  ).first();
+  assert.equal(ledgerRow.kind, "ingest");
+  assert.equal(ledgerRow.model_id, "gemini-3.8-flash");
+  assert.equal(ledgerRow.input_tokens, 220);
+  assert.equal(ledgerRow.output_tokens, 130);
+  assert.equal(ledgerRow.thinking_tokens, 40);
+  assert.ok(ledgerRow.cost_micros > 0);
+  assert.equal(ledgerRow.status, "settled");
 
-  // Second request reuses persisted translation and makes zero inference calls
+  // Repeat call is served from cache with zero new inference.
   const second = await handleFetch(
-    new Request(`${ORIGIN}/api/packages/demo-grafting-01/evidence-translations/en`),
+    new Request(`${ORIGIN}/api/packages/demo-grafting-01/evidence-translations/en`, {
+      method: "POST",
+      headers: ownerHeaders(ownerCookie),
+      body: "{}",
+    }),
     env,
     fakeFetch,
   );
   assert.equal(second.status, 200);
-  assert.equal(calls, 1);
+  const secondJson = await second.json();
+  assert.equal(secondJson.cached, true);
+  assert.equal(counter.calls, 1);
+});
 
-  // Source language is not a translatable target
-  const sourceReq = await handleFetch(
-    new Request(`${ORIGIN}/api/packages/demo-grafting-01/evidence-translations/pt-BR`),
+test("owner POST translation respects inference pause and depleted personal/global budgets", async () => {
+  const baseView = JSON.parse(JSON.stringify(TRANSLATION_VIEW_BASE));
+  const bucket = createInMemoryBucket({
+    "packages/demo-grafting-01.view.json": JSON.stringify(baseView),
+  });
+  const env = makeEnv({
+    MEDIA_BUCKET: bucket,
+    KNOWRELAY_OWNER_EMAIL: "boss@example.org",
+  });
+  const ownerCookie = await createTestUserCookie(env, "sub-boss", "boss@example.org", "Boss");
+  const counter = { calls: 0 };
+  const fakeFetch = mockTranslationFetch(counter);
+
+  await env.DB.prepare("UPDATE budget_pool SET inference_paused = 1 WHERE id = 1").run();
+  const paused = await handleFetch(
+    new Request(`${ORIGIN}/api/packages/demo-grafting-01/evidence-translations/en`, {
+      method: "POST",
+      headers: ownerHeaders(ownerCookie),
+      body: "{}",
+    }),
     env,
     fakeFetch,
   );
-  assert.equal(sourceReq.status, 400);
-  assert.equal(calls, 1);
+  assert.equal(paused.status, 503);
+  assert.equal((await paused.json()).error, "inference_paused");
+  assert.equal(counter.calls, 0);
+
+  await env.DB.prepare("UPDATE budget_pool SET inference_paused = 0 WHERE id = 1").run();
+  await env.DB.prepare("UPDATE users SET credit_limit_micros = 0 WHERE google_sub = ?")
+    .bind("sub-boss")
+    .run();
+  const depletedUser = await handleFetch(
+    new Request(`${ORIGIN}/api/packages/demo-grafting-01/evidence-translations/en`, {
+      method: "POST",
+      headers: ownerHeaders(ownerCookie),
+      body: "{}",
+    }),
+    env,
+    fakeFetch,
+  );
+  assert.equal(depletedUser.status, 402);
+  assert.equal((await depletedUser.json()).error, "user_credit_exhausted");
+  assert.equal(counter.calls, 0);
+
+  await env.DB.prepare("UPDATE users SET credit_limit_micros = 1000000 WHERE google_sub = ?")
+    .bind("sub-boss")
+    .run();
+  await env.DB.prepare(
+    "UPDATE budget_pool SET pool_limit_micros = spent_micros + reserved_micros WHERE id = 1",
+  ).run();
+  const depletedPool = await handleFetch(
+    new Request(`${ORIGIN}/api/packages/demo-grafting-01/evidence-translations/en`, {
+      method: "POST",
+      headers: ownerHeaders(ownerCookie),
+      body: "{}",
+    }),
+    env,
+    fakeFetch,
+  );
+  assert.equal(depletedPool.status, 402);
+  assert.equal((await depletedPool.json()).error, "global_pool_exhausted");
+  assert.equal(counter.calls, 0);
+  const stored = JSON.parse(await bucket.get("packages/demo-grafting-01.view.json").then((o) => o.text()));
+  assert.deepEqual(stored, baseView);
+});
+
+test("concurrent owner POST translation requests perform a single paid generation", async () => {
+  const baseView = JSON.parse(JSON.stringify(TRANSLATION_VIEW_BASE));
+  const bucket = createInMemoryBucket({
+    "packages/demo-grafting-01.view.json": JSON.stringify(baseView),
+  });
+  const env = makeEnv({
+    MEDIA_BUCKET: bucket,
+    KNOWRELAY_OWNER_EMAIL: "boss@example.org",
+  });
+  const ownerCookie = await createTestUserCookie(env, "sub-boss", "boss@example.org", "Boss");
+  const counter = { calls: 0 };
+  const fakeFetch = mockTranslationFetch(counter, { delayMs: 25 });
+  const makeReq = () =>
+    new Request(`${ORIGIN}/api/packages/demo-grafting-01/evidence-translations/en`, {
+      method: "POST",
+      headers: ownerHeaders(ownerCookie),
+      body: "{}",
+    });
+  const [r1, r2] = await Promise.all([
+    handleFetch(makeReq(), env, fakeFetch),
+    handleFetch(makeReq(), env, fakeFetch),
+  ]);
+  assert.equal(r1.status, 200);
+  assert.equal(r2.status, 200);
+  const [j1, j2] = [await r1.json(), await r2.json()];
+  assert.equal(j1.complete, true);
+  assert.equal(j2.complete, true);
+  assert.equal(counter.calls, 1);
+  assert.equal(Boolean(j1.deduplicated) || Boolean(j2.deduplicated), true);
+  const stored = JSON.parse(await bucket.get("packages/demo-grafting-01.view.json").then((o) => o.text()));
+  assert.equal(stored.evidence_explorer[0].source_excerpt, baseView.evidence_explorer[0].source_excerpt);
+  assert.equal(
+    stored.evidence_explorer[0].translations.en.literal_translation,
+    "Simple English, you take here, look.",
+  );
+  const reservations = await env.DB.prepare(
+    "SELECT COUNT(*) AS cnt FROM reservations WHERE note LIKE 'evidence_translation=%'",
+  ).first();
+  assert.equal(Number(reservations.cnt), 1);
+});
+
+test("upfront ingestion estimate includes literal evidence translation calls and reservation metadata", async () => {
+  const env = makeEnv();
+  const cookie = await createTestUserCookie(env, "sub-est", "est@example.org", "Estimator");
+  const hdr = {
+    Origin: ORIGIN,
+    "X-KnowRelay-CSRF": "1",
+    Cookie: cookie,
+    "Content-Type": "application/json",
+  };
+  const res = await handleFetch(
+    new Request(`${ORIGIN}/api/create/estimate`, {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        duration_seconds: 60,
+        model_id: "gemini-3.8-flash",
+        media_resolution: "low",
+        fps: 1,
+        audio_present: true,
+        source_language: "pt-BR",
+        target_languages: ["en", "es"],
+      }),
+    }),
+    env,
+  );
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.equal(data.estimate.extra_languages_count, 1);
+  assert.equal(data.estimate.evidence_translation_languages_count, 2);
+  assert.ok(data.estimate.structural_translation_cost_usd > 0);
+  assert.ok(data.estimate.evidence_translation_cost_usd > 0);
+  assert.ok(data.estimate.extra_translation_cost_usd >= data.estimate.evidence_translation_cost_usd);
+  assert.ok(data.estimate.evidence_translation_expected_items >= 20);
+  assert.ok(
+    data.estimate.total_estimated_cost_usd >
+      data.estimate.input_cost_usd + data.estimate.output_cost_usd,
+  );
+
+  const sameLang = await handleFetch(
+    new Request(`${ORIGIN}/api/create/estimate`, {
+      method: "POST",
+      headers: hdr,
+      body: JSON.stringify({
+        duration_seconds: 60,
+        model_id: "gemini-3.8-flash",
+        media_resolution: "low",
+        fps: 1,
+        audio_present: true,
+        source_language: "en",
+        target_languages: ["en"],
+      }),
+    }),
+    env,
+  );
+  const sameData = await sameLang.json();
+  assert.equal(sameData.estimate.evidence_translation_languages_count, 0);
+  assert.equal(sameData.estimate.extra_translation_cost_usd, 0);
+});
+
+test("translation request helper accounts usage and missing items on incomplete and failed responses", async () => {
+  const evidence = [
+    {
+      evidence_id: "ev_1",
+      modality: "audiovisual",
+      excerpt_type: "verbatim_quotation",
+      source_excerpt: "Inglês simples, você pega aqui, ó.",
+      visual_observation: "Demonstrator slices a diagonal bevel with a razor blade.",
+      linked_action_ids: ["act_1"],
+    },
+    {
+      evidence_id: "ev_2",
+      modality: "audiovisual",
+      excerpt_type: "verbatim_quotation",
+      source_excerpt: "Encosta, ó.",
+      visual_observation: "Demonstrator aligns scion to rootstock.",
+      linked_action_ids: ["act_1"],
+    },
+  ];
+  let calls = 0;
+  const incomplete = await requestEvidenceTranslations({
+    evidence,
+    targetLanguage: "en",
+    modelId: "gemini-3.8-flash",
+    apiKey: "test-key",
+    fetchImpl: mockTranslationFetch({ calls: 0 }, {
+      inputTokens: 321,
+      outputTokens: 111,
+      thinkingTokens: 77,
+    }),
+  });
+  assert.equal(incomplete.ok, true);
+  assert.equal(incomplete.complete, false);
+  assert.deepEqual(incomplete.missingIds, ["ev_2"]);
+  assert.equal(incomplete.usage.inputTokens, 321);
+  assert.equal(incomplete.usage.outputTokens, 111);
+  assert.equal(incomplete.usage.thinkingTokens, 77);
+  assert.equal(incomplete.entries.ev_1.provenance.prompt_version, "evidence-translation-v2");
+
+  const failed = await requestEvidenceTranslations({
+    evidence,
+    targetLanguage: "en",
+    modelId: "gemini-3.8-flash",
+    apiKey: "test-key",
+    fetchImpl: mockTranslationFetch({ calls: 0 }, { httpStatus: 500 }),
+  });
+  assert.equal(failed.ok, false);
+  assert.equal(failed.complete, false);
+  assert.deepEqual(failed.missingIds, ["ev_1", "ev_2"]);
+  assert.match(failed.error || "", /http_500/);
+
+  const invalidJson = await requestEvidenceTranslations({
+    evidence,
+    targetLanguage: "en",
+    modelId: "gemini-3.8-flash",
+    apiKey: "test-key",
+    fetchImpl: mockTranslationFetch({ calls: 0 }, {
+      rawText: "{not valid json",
+      inputTokens: 50,
+      outputTokens: 20,
+    }),
+  });
+  assert.equal(invalidJson.ok, false);
+  assert.equal(invalidJson.usage.inputTokens, 50);
+  assert.equal(invalidJson.usage.outputTokens, 20);
+  assert.match(invalidJson.error || "", /invalid_json_output/);
+});
+
+test("extraction reserves upfront budget and accounts paid literal evidence translation calls", async () => {
+  const env = makeEnv();
+  const cookie = await createTestUserCookie(env, "sub-ingest-tx", "ingest-tx@example.org", "Ingest");
+  const authHdr = {
+    Origin: ORIGIN,
+    "X-KnowRelay-CSRF": "1",
+    Cookie: cookie,
+    "Content-Type": "application/json",
+  };
+  const jobPayload = {
+    title: "Grafting Translation Budget",
+    creator: "Test Creator",
+    license_id: "CC-BY-SA-4.0",
+    duration_seconds: 20,
+    file_size_bytes: 16,
+    mime_type: "video/mp4",
+    sha256: "c".repeat(64),
+    source_language: "pt-BR",
+    target_languages: ["en"],
+    audio_present: true,
+    model_id: "gemini-3.8-flash",
+    media_resolution: "low",
+    fps: 1,
+  };
+  const estRes = await handleFetch(
+    new Request(`${ORIGIN}/api/create/estimate`, {
+      method: "POST",
+      headers: authHdr,
+      body: JSON.stringify(jobPayload),
+    }),
+    env,
+  );
+  assert.equal(estRes.status, 200);
+  const estJson = await estRes.json();
+  assert.equal(estJson.estimate.evidence_translation_languages_count, 1);
+  assert.ok(estJson.estimate.evidence_translation_cost_usd > 0);
+
+  const createRes = await handleFetch(
+    new Request(`${ORIGIN}/api/create/jobs`, {
+      method: "POST",
+      headers: authHdr,
+      body: JSON.stringify(jobPayload),
+    }),
+    env,
+  );
+  assert.equal(createRes.status, 201);
+  const createJson = await createRes.json();
+  const { job } = createJson;
+  assert.equal(job.estimated_cost_usd, estJson.estimate.total_estimated_cost_usd);
+  assert.ok(job.estimated_cost_usd > estJson.estimate.input_cost_usd + estJson.estimate.output_cost_usd);
+
+  const mockDraft = {
+    source_language: "pt-BR",
+    target_language: "en",
+    task: {
+      title: { source_text: "Enxertia", english_literal: "Grafting", english_technical: "Grafting" },
+      description: { source_text: "Demo", english_literal: "Demo", english_technical: "Demo" },
+      objectives: ["Cut stem"],
+      prerequisites: [],
+      required_materials: ["Knife"],
+      material_claims: [],
+      safety_considerations: [],
+      domain_tags: [],
+    },
+    stages: [
+      {
+        stage_id: "stg_1",
+        order: 1,
+        title: { source_text: "Preparo", english_literal: "Preparation", english_technical: "Preparation" },
+        summary: "Prep",
+      },
+    ],
+    actions: [
+      {
+        action_id: "act_1",
+        stage_id: "stg_1",
+        order: 1,
+        title: { source_text: "Cortar", english_literal: "Cut", english_technical: "Cut stem" },
+        instruction: { source_text: "Corte aqui.", english_literal: "Cut here.", english_technical: "Cut here." },
+        evidence_ids: ["ev_1"],
+        epistemic_status: "spoken_instruction",
+      },
+    ],
+    evidence: [
+      {
+        evidence_id: "ev_1",
+        start_time: "00:01",
+        end_time: "00:05",
+        modality: "audiovisual",
+        epistemic_status: "spoken_instruction",
+        excerpt_type: "verbatim_quotation",
+        source_excerpt: "Inglês simples, você pega aqui, ó.",
+        visual_observation: "Demonstrator shows a diagonal cut on the stem.",
+        english_gloss: "Simple whip graft, you take it here, look.",
+      },
+    ],
+    terminology: [],
+    uncertainties: [],
+  };
+  let translationCalls = 0;
+  let mainCalls = 0;
+  const fakeFetch = async (url, init) => {
+    const u = String(url);
+    if (u.includes("/upload/v1beta/files")) {
+      return new Response("{}", {
+        status: 200,
+        headers: { "X-Goog-Upload-URL": "https://upload.stub/tx-s1" },
+      });
+    }
+    if (u === "https://upload.stub/tx-s1") {
+      return new Response(
+        JSON.stringify({
+          file: { name: "files/tx1", uri: "https://files.stub/tx1", state: "ACTIVE" },
+        }),
+        { status: 200 },
+      );
+    }
+    if (u.includes(":generateContent")) {
+      const body = JSON.parse(String(init?.body || "{}"));
+      const prompt = (body.contents?.[0]?.parts || [])
+        .map((p) => (typeof p.text === "string" ? p.text : ""))
+        .join("\n");
+      const isTranslation = prompt.includes("procedural_interpretation");
+      if (isTranslation) {
+        translationCalls += 1;
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        items: [
+                          {
+                            id: "ev_1",
+                            literal_translation: "Simple English, you take here, look.",
+                            procedural_interpretation:
+                              "The speaker names the simple-English graft while pointing on screen.",
+                            visual_observation:
+                              "Demonstrator shows a diagonal cut on the stem.",
+                            why_video_matters:
+                              "Speech points visually (“here / like this / ó”). Shows exact spatial geometry.",
+                            ambiguities: [],
+                          },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+                finishReason: "STOP",
+              },
+            ],
+            usageMetadata: {
+              promptTokenCount: 300,
+              candidatesTokenCount: 100,
+              thoughtsTokenCount: 50,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      mainCalls += 1;
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: { parts: [{ text: JSON.stringify(mockDraft) }] },
+              finishReason: "STOP",
+            },
+          ],
+          usageMetadata: {
+            promptTokenCount: 1000,
+            candidatesTokenCount: 500,
+            thoughtsTokenCount: 0,
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response("{}", { status: 200 });
+  };
+
+  const mediaRes = await handleFetch(
+    new Request(`${ORIGIN}/api/create/jobs/${job.job_id}/media`, {
+      method: "PUT",
+      headers: {
+        Origin: ORIGIN,
+        "X-KnowRelay-CSRF": "1",
+        Cookie: cookie,
+        "Content-Type": "video/mp4",
+        "Content-Length": "16",
+      },
+      body: new TextEncoder().encode("0123456789abcdef"),
+    }),
+    env,
+    fakeFetch,
+  );
+  assert.equal(mediaRes.status, 200);
+  const gu = await handleFetch(
+    new Request(`${ORIGIN}/api/create/jobs/${job.job_id}/gemini-upload`, {
+      method: "POST",
+      headers: authHdr,
+    }),
+    env,
+    fakeFetch,
+  );
+  assert.equal(gu.status, 200);
+  const ext = await handleFetch(
+    new Request(`${ORIGIN}/api/create/jobs/${job.job_id}/extract`, {
+      method: "POST",
+      headers: authHdr,
+    }),
+    env,
+    fakeFetch,
+  );
+  const extText = await ext.text();
+  assert.equal(ext.status, 200, extText);
+  const extJson = JSON.parse(extText);
+  assert.equal(mainCalls, 1);
+  assert.equal(translationCalls, 1);
+  assert.equal(extJson.usage.input_tokens, 1300);
+  assert.equal(extJson.usage.output_tokens, 600);
+  assert.equal(extJson.usage.thinking_tokens, 50);
+  assert.ok(extJson.usage.conservative_cost_usd > 0.00525);
+  assert.equal(extJson.job.actual_cost_usd, extJson.usage.conservative_cost_usd);
+  assert.equal(extJson.job.translation_warnings, undefined);
+
+  const reservation = await env.DB.prepare(
+    "SELECT reserved_micros, actual_micros, status FROM reservations WHERE package_id = ?",
+  )
+    .bind(job.package_id)
+    .first();
+  assert.equal(reservation.status, "settled");
+  assert.equal(reservation.reserved_micros, Math.round(job.estimated_cost_usd * 1_000_000));
+  assert.equal(reservation.actual_micros, Math.round(extJson.usage.conservative_cost_usd * 1_000_000));
+  const ledger = await env.DB.prepare(
+    "SELECT input_tokens, output_tokens, thinking_tokens, cost_micros FROM usage_ledger WHERE reservation_id = (SELECT reservation_id FROM reservations WHERE package_id = ?)",
+  )
+    .bind(job.package_id)
+    .first();
+  assert.equal(ledger.input_tokens, 1300);
+  assert.equal(ledger.output_tokens, 600);
+  assert.equal(ledger.thinking_tokens, 50);
+  assert.equal(ledger.cost_micros, reservation.actual_micros);
+
+  const viewRes = await handleFetch(
+    new Request(`${ORIGIN}/api/create/jobs/${job.job_id}/view`, {
+      headers: { Cookie: cookie },
+    }),
+    env,
+  );
+  assert.equal(viewRes.status, 200);
+  const viewData = await viewRes.json();
+  const ev = viewData.view.evidence_explorer[0];
+  assert.equal(ev.source_excerpt, "Inglês simples, você pega aqui, ó.");
+  assert.equal(ev.translations.en.literal_translation, "Simple English, you take here, look.");
+  assert.match(ev.translations.en.procedural_interpretation, /simple-English graft/);
+  assert.equal(ev.translations.en.provenance.prompt_version, "evidence-translation-v2");
 });
