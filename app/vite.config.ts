@@ -17,6 +17,7 @@ export default defineConfig({
         methodology: path.resolve(__dirname, "methodology/index.html"),
         about: path.resolve(__dirname, "about/index.html"),
         privacy: path.resolve(__dirname, "privacy/index.html"),
+        terms: path.resolve(__dirname, "terms/index.html"),
         notFound: path.resolve(__dirname, "404.html"),
       },
     },

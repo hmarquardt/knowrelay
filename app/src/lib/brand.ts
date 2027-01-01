@@ -91,6 +91,7 @@ export function renderFooter(): string {
           <a href="/methodology/">Methodology</a>
           <a href="/about/">Credits &amp; Licenses</a>
           <a href="/privacy/">Privacy</a>
+          <a href="/terms/">Terms</a>
         </nav>
       </div>
     </footer>
