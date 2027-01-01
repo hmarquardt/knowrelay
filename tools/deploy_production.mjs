@@ -64,20 +64,9 @@ async function response(route, status = 200, options = {}) {
   return res;
 }
 
-async function verifyProduction(sha) {
-  let live;
-  for (let attempt = 0; attempt < 12; attempt++) {
-    try {
-      live = await (await response("/api/health")).json();
-      const version = await (await response("/version.json")).json();
-      if (live.commit_sha === sha && version.commit_sha === sha) break;
-    } catch (error) {
-      if (attempt === 11) throw error;
-    }
-    if (attempt < 11) await setTimeout(5000);
-  }
-  console.log(JSON.stringify(live, null, 2));
-  assert.equal(live?.commit_sha, sha, "Worker commit");
+async function checkRuntime(sha) {
+  const live = await (await response("/api/health")).json();
+  assert.equal(live.commit_sha, sha, "Worker commit");
   assert.equal((await (await response("/version.json")).json()).commit_sha, sha, "Version commit");
   for (const flag of [
     "ok", "db_bound", "media_bucket_bound", "google_auth_configured",
@@ -127,7 +116,23 @@ async function verifyProduction(sha) {
   });
   assert.match(media.headers.get("content-type") || "", /^video\/webm/);
   assert.equal((await media.arrayBuffer()).byteLength, 1024);
-  console.log("Production runtime, public translation cache, media, and route checks passed.");
+  return live;
+}
+
+async function verifyProduction(sha) {
+  for (let attempt = 1; attempt <= 12; attempt++) {
+    try {
+      const live = await checkRuntime(sha);
+      console.log(JSON.stringify(live, null, 2));
+      console.log("Production runtime, public translation cache, media, and route checks passed.");
+      return;
+    } catch (error) {
+      if (attempt === 12) throw error;
+      const reason = error.message.split("\n")[0];
+      console.log(`Waiting for live runtime checks (attempt ${attempt}/12): ${reason}`);
+      await setTimeout(5000);
+    }
+  }
 }
 
 async function main() {

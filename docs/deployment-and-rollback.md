@@ -40,7 +40,7 @@ The command checks the database identity against Cloudflare and checks Worker se
 
 ## 4. Runtime verification (`WPS-26`)
 
-The deployment command exits nonzero if health, D1 budget-pool reads, the published translation cache, administrator route protection, or R2 range reads fail. Re-run it in verification mode without deploying:
+The deployment command retries the full runtime check during propagation. It exits nonzero if health, D1 budget-pool reads, the published translation cache, administrator route protection, or R2 range reads still fail. Re-run it in verification mode without deploying:
 
 ```sh
 node tools/deploy_production.mjs --verify "$(git rev-parse HEAD)"
