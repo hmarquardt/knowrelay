@@ -133,6 +133,8 @@ jobs:
             const fs = require("fs");
             fs.writeFileSync("dist/version.json", JSON.stringify({
               service: "knowrelay",
+              commit: process.env.GITHUB_SHA,
+              revision: process.env.GITHUB_SHA,
               commit_sha: process.env.GITHUB_SHA,
               phase: "phase4-production",
               preview_mode: false

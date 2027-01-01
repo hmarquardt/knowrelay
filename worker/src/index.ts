@@ -138,6 +138,8 @@ export function applySecurityHeaders(
   headers.set("Cross-Origin-Resource-Policy", "same-origin");
   if (options.noStore) {
     headers.set("Cache-Control", "no-store");
+  } else if ((headers.get("Content-Type") || "").includes("text/html")) {
+    headers.set("Cache-Control", "public, max-age=0, must-revalidate, no-transform");
   }
   if (options.previewMode || options.noIndex) {
     headers.set("X-Robots-Tag", "noindex, nofollow");
@@ -364,6 +366,8 @@ export async function handleFetch(
     return jsonResponse(
       {
         service: "knowrelay",
+        commit: commitSha,
+        revision: commitSha,
         commit_sha: commitSha,
         phase: "phase4-production",
         preview_mode: previewMode,
