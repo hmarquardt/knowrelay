@@ -1,5 +1,5 @@
 import { fetchLibraryIndex, fetchPackageView, resolveMediaSrc } from "../lib/api";
-import { renderFooter, renderHeader } from "../lib/brand";
+import { initChrome, renderFooter, renderHeader } from "../lib/brand";
 import {
   epistemicLabel,
   escapeHtml,
@@ -8,7 +8,8 @@ import {
   uncertaintyCategoryLabel,
 } from "../lib/format";
 import { extractPackageSlug } from "../lib/routing";
-import { getEnglishTranslation, getSourceDisplay, packageTitleText, resolveText } from "../lib/text";
+import { getSourceDisplay, getTranslation, packageTitleText, resolveText } from "../lib/text";
+import { resolvePlaybackSync } from "../lib/videoSync";
 import type {
   AppPackageView,
   EvidenceExplorerEntry,
@@ -22,39 +23,74 @@ interface ExplorerState {
   activeLang: string;
   activeMediaId: string;
   activeTab: StudioTab;
+  autoFollow: boolean;
   selectedStageId: string | null;
   selectedActionId: string | null;
   selectedClaimId: string | null;
   selectedEvidenceId: string | null;
+  playbackPrimaryActionId: string | null;
+  playbackActiveActionIds: string[];
+  playbackPrimaryEvidenceId: string | null;
+  playbackActiveEvidenceIds: string[];
   claimFilter: string;
   mediaUnavailable: boolean;
 }
 
-const DEFAULT_LOCAL_SLUG = "enxertia-p1-full-segmented-v2";
+interface DraftInfo {
+  job_id: string;
+  package_id: string;
+  title: string;
+  model_id: string;
+  actual_cost_usd?: number;
+  tokens?: { input_tokens: number; output_tokens: number; thinking_tokens: number };
+  file_ext: string;
+}
 
-function renderLocalizedBlock(loc: LocalizedText, activeLang: string, isUndMode: boolean): string {
+interface DraftAuditSummary {
+  quarantined_evidence?: unknown[];
+  downgraded_verified_claims?: unknown[];
+}
+
+const DEFAULT_SLUG = "enxertia-p1-full-segmented-v2";
+
+function renderLocalizedBlock(
+  loc: LocalizedText,
+  activeLang: string,
+  isUndMode: boolean,
+  targetLangs: string[],
+  langLabels: Record<string, string>,
+): string {
   const src = getSourceDisplay(loc, "No spoken text recorded in this source.");
-  const en = getEnglishTranslation(loc);
+  const primaryTarget = targetLangs.find((c) => c !== loc.source_language) || targetLangs[0] || "en";
+  const tr = getTranslation(loc, primaryTarget);
 
   if (isUndMode) {
     return `
       <div class="lang-pane">
         <div class="lang-pane-label">Visual observation (English summary — no spoken language)</div>
-        <div>${escapeHtml(en.technical)}</div>
+        <div>${escapeHtml(tr.technical)}</div>
       </div>
     `;
   }
 
-  if (loc.source_language.toLowerCase().startsWith("en") && !en.hasTranslation) {
-    return `<p>${escapeHtml(src.text)}</p>`;
-  }
-
-  const ambiguitiesHtml =
-    en.ambiguities.length > 0
-      ? `<p class="muted"><strong>Translation notes:</strong> ${escapeHtml(en.ambiguities.join(" · "))}</p>`
-      : "";
-
   if (activeLang === "side-by-side") {
+    const tgtLabel = langLabels[tr.language] || tr.language;
+    const ambiguitiesHtml =
+      tr.ambiguities.length > 0
+        ? `<p class="muted"><strong>Translation notes:</strong> ${escapeHtml(tr.ambiguities.join(" · "))}</p>`
+        : "";
+    const extraPanes = targetLangs
+      .filter((c) => c !== loc.source_language && c !== primaryTarget)
+      .map((c) => {
+        const extra = getTranslation(loc, c);
+        if (!extra.hasTranslation) return "";
+        return `
+          <div class="lang-pane">
+            <div class="lang-pane-label">${escapeHtml(langLabels[c] || c)} (${escapeHtml(c)})</div>
+            <div>${escapeHtml(extra.technical)}</div>
+          </div>`;
+      })
+      .join("");
     return `
       <div class="bilingual-grid">
         <div class="lang-pane">
@@ -62,11 +98,12 @@ function renderLocalizedBlock(loc: LocalizedText, activeLang: string, isUndMode:
           <div>${escapeHtml(src.text)}</div>
         </div>
         <div class="lang-pane">
-          <div class="lang-pane-label">English interpretation</div>
-          <div><strong>Technical:</strong> ${escapeHtml(en.technical)}</div>
-          ${en.literal && en.literal !== en.technical ? `<div class="muted"><strong>Literal:</strong> ${escapeHtml(en.literal)}</div>` : ""}
+          <div class="lang-pane-label">${escapeHtml(tgtLabel)} interpretation</div>
+          <div><strong>Technical:</strong> ${escapeHtml(tr.technical)}</div>
+          ${tr.literal && tr.literal !== tr.technical ? `<div class="muted"><strong>Literal:</strong> ${escapeHtml(tr.literal)}</div>` : ""}
           ${ambiguitiesHtml}
         </div>
+        ${extraPanes}
       </div>
     `;
   }
@@ -80,18 +117,33 @@ function renderLocalizedBlock(loc: LocalizedText, activeLang: string, isUndMode:
     `;
   }
 
+  const chosen = getTranslation(loc, activeLang);
+  const ambiguitiesHtml =
+    chosen.ambiguities.length > 0
+      ? `<p class="muted"><strong>Translation notes:</strong> ${escapeHtml(chosen.ambiguities.join(" · "))}</p>`
+      : "";
   return `
     <div class="lang-pane">
-      <div class="lang-pane-label">English interpretation (from ${escapeHtml(loc.source_language)})</div>
-      <div>${escapeHtml(en.technical)}</div>
-      ${en.literal && en.literal !== en.technical ? `<div class="muted"><strong>Literal:</strong> ${escapeHtml(en.literal)}</div>` : ""}
+      <div class="lang-pane-label">${escapeHtml(langLabels[chosen.language] || chosen.language)} (from ${escapeHtml(loc.source_language)})</div>
+      <div>${escapeHtml(chosen.technical)}</div>
+      ${chosen.literal && chosen.literal !== chosen.technical ? `<div class="muted"><strong>Literal:</strong> ${escapeHtml(chosen.literal)}</div>` : ""}
       ${ambiguitiesHtml}
     </div>
   `;
 }
 
+function isElementMostlyVisible(el: HTMLElement): boolean {
+  const rect = el.getBoundingClientRect();
+  const vh = window.innerHeight || document.documentElement.clientHeight;
+  return rect.top >= 64 && rect.bottom <= vh - 32;
+}
+
 export async function renderExplore(root: HTMLElement): Promise<void> {
   const requestedSlug = extractPackageSlug("explore");
+  const qs = new URLSearchParams(window.location.search);
+  const draftJobId = qs.get("draft")?.trim() || null;
+  const justSaved = qs.get("saved") === "1";
+
   root.innerHTML = `
     ${renderHeader("/explore/")}
     <main id="main">
@@ -99,7 +151,7 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
         <div class="container">
           <p class="eyebrow">Evidence Explorer Studio</p>
           <h1 id="studio-title">Loading knowledge package…</h1>
-          <p id="studio-desc" class="lead">Inspect source footage, procedural steps, atomic claims, language views, and open questions.</p>
+          <p id="studio-desc" class="lead">Inspect source footage, synchronized procedural steps, atomic claims, translations, and open questions.</p>
         </div>
       </section>
       <div class="container" id="studio-shell">
@@ -108,46 +160,93 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
     </main>
     ${renderFooter()}
   `;
+  initChrome(root, "/explore/");
 
   const titleEl = root.querySelector<HTMLElement>("#studio-title")!;
   const descEl = root.querySelector<HTMLElement>("#studio-desc")!;
   const shellEl = root.querySelector<HTMLElement>("#studio-shell")!;
 
   const library = await fetchLibraryIndex();
-  const slugToLoad =
-    requestedSlug ||
-    (library.packages.some((p) => p.package_id === DEFAULT_LOCAL_SLUG)
-      ? DEFAULT_LOCAL_SLUG
-      : library.packages[0]?.package_id || "synthetic-example-v1-1");
+  let view: AppPackageView;
+  let sourceKindLabel = "Extracted Demonstration";
+  let draftInfo: DraftInfo | null = null;
+  let draftAudit: DraftAuditSummary | null = null;
 
-  const fetched = await fetchPackageView(slugToLoad);
-  if (fetched.status !== "ok") {
-    titleEl.textContent =
-      fetched.status === "invalid_id" ? "Invalid package identifier" : "Package not found";
-    descEl.textContent =
-      fetched.status === "invalid_id"
-        ? "Package IDs must contain only lowercase letters, numbers, hyphens, or underscores."
-        : `No knowledge package named "${slugToLoad}" is available in this environment.`;
-    shellEl.innerHTML = `
-      <div class="section-tight">
-        <div class="notice notice-danger" role="alert">
-          <p>${
-            fetched.status === "invalid_id"
-              ? escapeHtml(fetched.message)
-              : `Could not load <span class="mono">${escapeHtml(slugToLoad)}</span>. Local Phase 1 packages are only served when running the local Vite dev server.`
-          }</p>
+  if (draftJobId) {
+    try {
+      const res = await fetch(`/api/create/jobs/${encodeURIComponent(draftJobId)}/view`, {
+        credentials: "same-origin",
+        headers: { Accept: "application/json" },
+      });
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
+        titleEl.textContent = res.status === 401 ? "Access required to review draft" : "Draft not found";
+        descEl.textContent = err.message || "Unlock KnowRelay with your access code on the Add a Video page to review this draft.";
+        shellEl.innerHTML = `
+          <div class="section-tight">
+            <div class="notice notice-danger" role="alert"><p>${escapeHtml(descEl.textContent)}</p></div>
+            <div class="act-actions">
+              <a class="btn btn-primary" href="/create/">Go to Add a Video</a>
+              <a class="btn" href="/library/">Browse Library</a>
+            </div>
+          </div>`;
+        return;
+      }
+      const data = (await res.json()) as {
+        job: DraftInfo;
+        view: AppPackageView;
+        audit: DraftAuditSummary | null;
+      };
+      view = data.view;
+      draftInfo = data.job;
+      draftAudit = data.audit;
+      sourceKindLabel = "Draft — Pending Approval";
+    } catch {
+      titleEl.textContent = "Unable to load draft";
+      descEl.textContent = "Could not retrieve this draft package.";
+      shellEl.innerHTML = `<div class="section-tight"><a class="btn btn-primary" href="/create/">Return to Add a Video</a></div>`;
+      return;
+    }
+  } else {
+    const slugToLoad =
+      requestedSlug ||
+      (library.packages.some((p) => p.package_id === DEFAULT_SLUG)
+        ? DEFAULT_SLUG
+        : library.packages[0]?.package_id || "synthetic-example-v1-1");
+    const fetched = await fetchPackageView(slugToLoad);
+    if (fetched.status !== "ok") {
+      titleEl.textContent =
+        fetched.status === "invalid_id" ? "Invalid package identifier" : "Package not found";
+      descEl.textContent =
+        fetched.status === "invalid_id"
+          ? "Package IDs must contain only lowercase letters, numbers, hyphens, or underscores."
+          : `No knowledge package named "${slugToLoad}" is available right now.`;
+      shellEl.innerHTML = `
+        <div class="section-tight">
+          <div class="notice notice-danger" role="alert">
+            <p>${
+              fetched.status === "invalid_id"
+                ? escapeHtml(fetched.message)
+                : `Could not load <span class="mono">${escapeHtml(slugToLoad)}</span>. Return to the library to open an available package.`
+            }</p>
+          </div>
+          <div class="act-actions">
+            <a class="btn btn-primary" href="/library/">Return to Library</a>
+          </div>
         </div>
-        <div class="act-actions">
-          <a class="btn btn-primary" href="/library/">Return to Library</a>
-          <a class="btn" href="/explore/synthetic-example-v1-1/">Open Synthetic Fixture</a>
-        </div>
-      </div>
-    `;
-    return;
+      `;
+      return;
+    }
+    view = fetched.view;
+    sourceKindLabel =
+      fetched.mode === "local_api" ? "Extracted Demonstration" : "Sample Reference";
   }
 
-  const view: AppPackageView = fetched.view;
   const isUndMode = view.languages.some((l) => l.code === "und" && l.is_source);
+  const targetLangs = view.languages.filter((l) => !l.is_source).map((l) => l.code);
+  if (targetLangs.length === 0 && view.languages[0]) targetLangs.push(view.languages[0].code);
+  const langLabels: Record<string, string> = {};
+  for (const l of view.languages) langLabels[l.code] = l.display_label;
   const isBilingual = !isUndMode && view.languages.length > 1;
   const firstAction = view.procedure_outline[0] || null;
 
@@ -155,10 +254,15 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
     activeLang: isBilingual ? "side-by-side" : isUndMode ? "en" : view.languages[0]?.code || "en",
     activeMediaId: view.source_media[0]?.media_id || "",
     activeTab: "procedure",
+    autoFollow: true,
     selectedStageId: firstAction?.stage_id || null,
     selectedActionId: firstAction?.action_id || null,
     selectedClaimId: null,
     selectedEvidenceId: null,
+    playbackPrimaryActionId: null,
+    playbackActiveActionIds: [],
+    playbackPrimaryEvidenceId: null,
+    playbackActiveEvidenceIds: [],
     claimFilter: "all",
     mediaUnavailable: false,
   };
@@ -194,29 +298,72 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
   const langOptionsHtml = isUndMode
     ? `<option value="en" selected>Visual Observation Mode (no spoken language)</option>`
     : [
-        isBilingual ? `<option value="side-by-side"${state.activeLang === "side-by-side" ? " selected" : ""}>Side-by-side (${escapeHtml(view.languages.map((l) => l.code).join(" + "))})</option>` : "",
+        isBilingual
+          ? `<option value="side-by-side"${state.activeLang === "side-by-side" ? " selected" : ""}>Side-by-side (${escapeHtml(view.languages.map((l) => l.code).join(" + "))})</option>`
+          : "",
         ...view.languages.map(
           (l) =>
             `<option value="${escapeHtml(l.code)}"${state.activeLang === l.code ? " selected" : ""}>${escapeHtml(l.display_label)}${l.is_source ? " (source)" : ""}</option>`,
         ),
       ].join("");
 
+  const savedBannerHtml = justSaved
+    ? `<div class="notice notice-success" role="status">
+         <p><strong>Saved to the KnowRelay Library.</strong> This package is now publicly browsable and linked with its creator attribution and license.</p>
+       </div>`
+    : "";
+
+  const draftBannerHtml = draftInfo
+    ? `<div class="notice notice-warning draft-review-banner" id="draft-review-banner">
+         <div class="draft-banner-top">
+           <div>
+             <strong>Draft ready for review</strong> — extracted with <span class="mono">${escapeHtml(draftInfo.model_id)}</span>${
+               typeof draftInfo.actual_cost_usd === "number"
+                 ? ` · conservative cost <strong>$${draftInfo.actual_cost_usd.toFixed(4)}</strong>`
+                 : ""
+             }${
+               draftInfo.tokens
+                 ? ` · ${(draftInfo.tokens.input_tokens + draftInfo.tokens.output_tokens + draftInfo.tokens.thinking_tokens).toLocaleString()} tokens`
+                 : ""
+             }${
+               draftAudit?.quarantined_evidence?.length
+                 ? ` · ${draftAudit.quarantined_evidence.length} quarantined timestamp(s)`
+                 : ""
+             }
+           </div>
+           <div class="act-actions">
+             <button type="button" class="btn btn-primary btn-sm" id="approve-publish-btn">Approve &amp; Save to Library</button>
+             <button type="button" class="btn btn-sm" id="discard-draft-btn">Discard Draft</button>
+           </div>
+         </div>
+         <p id="draft-action-msg" class="muted mt-sm" role="status" aria-live="polite">Play the video, verify evidence links and open uncertainties, then save to the library when satisfied.</p>
+       </div>`
+    : "";
+
   shellEl.innerHTML = `
+    ${savedBannerHtml}
+    ${draftBannerHtml}
     <div class="studio-toolbar">
       <div class="studio-controls">
-        <div class="control-group">
-          <label for="pkg-switcher">Package</label>
-          <select id="pkg-switcher">${packageOptionsHtml}</select>
-        </div>
+        ${
+          draftInfo
+            ? ""
+            : `<div class="control-group">
+                 <label for="pkg-switcher">Package</label>
+                 <select id="pkg-switcher">${packageOptionsHtml}</select>
+               </div>`
+        }
         <div class="control-group">
           <label for="lang-switcher">Language view</label>
           <select id="lang-switcher"${isUndMode ? ' aria-describedby="und-mode-note"' : ""}>${langOptionsHtml}</select>
         </div>
+        <label class="toggle-control" for="auto-follow-toggle" title="Highlight and scroll to the step matching current video playback">
+          <input type="checkbox" id="auto-follow-toggle" checked />
+          <span>Auto-follow video</span>
+        </label>
       </div>
       <div class="tag-row">
-        <span class="tag ${fetched.mode === "local_api" ? "tag-observed_action" : "tag-neutral"}">${
-          fetched.mode === "local_api" ? "Published Extraction" : "Synthetic Preview Fixture"
-        }</span>
+        <span class="tag ${draftInfo ? "tag-warning" : "tag-observed_action"}">${escapeHtml(sourceKindLabel)}</span>
         <span class="tag tag-neutral">${escapeHtml(reviewStatusLabel(view.review_summary.overall_status))}</span>
       </div>
     </div>
@@ -234,9 +381,9 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
         <div class="video-stage" id="video-stage">
           <video id="source-video" controls preload="metadata" playsinline></video>
           <div id="video-fallback" class="video-unavailable" hidden>
-            <p><strong>Source video unavailable locally</strong></p>
+            <p><strong>Source video unavailable</strong></p>
             <p id="video-fallback-msg" class="muted"></p>
-            <a id="video-fallback-link" class="btn btn-light" href="#" target="_blank" rel="noopener noreferrer">Open original on Wikimedia Commons</a>
+            <a id="video-fallback-link" class="btn btn-light" href="#" target="_blank" rel="noopener noreferrer">Open original source</a>
           </div>
         </div>
         <div class="media-body">
@@ -246,7 +393,7 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
               : ""
           }
           <div class="active-cue-box" id="active-cue-box" aria-live="polite">
-            Select any timestamp or evidence link to seek the source video. Intervals are <strong>approximate observation windows</strong>, not frame-exact truth guarantees.
+            Play the video or click any procedural step or timestamp to synchronize. Intervals are <strong>approximate observation windows</strong>, not frame-exact truth guarantees.
           </div>
           <div id="cue-timeline" class="cue-timeline" aria-label="Evidence interval markers"></div>
           <p class="credit-line" id="media-credit-line"></p>
@@ -266,6 +413,51 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
     </div>
   `;
 
+  // Wire draft approve/discard controls
+  if (draftInfo) {
+    const approveBtn = shellEl.querySelector<HTMLButtonElement>("#approve-publish-btn");
+    const discardBtn = shellEl.querySelector<HTMLButtonElement>("#discard-draft-btn");
+    const draftMsg = shellEl.querySelector<HTMLElement>("#draft-action-msg")!;
+
+    approveBtn?.addEventListener("click", async () => {
+      approveBtn.disabled = true;
+      if (discardBtn) discardBtn.disabled = true;
+      draftMsg.textContent = "Publishing package and media to KnowRelay Library…";
+      try {
+        const res = await fetch(`/api/create/jobs/${encodeURIComponent(draftInfo!.job_id)}/publish`, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "X-KnowRelay-CSRF": "1" },
+        });
+        const data = (await res.json().catch(() => ({}))) as { explore_url?: string; message?: string; error?: string };
+        if (!res.ok || !data.explore_url) {
+          draftMsg.textContent = `Could not publish: ${data.message || data.error || `HTTP ${res.status}`}`;
+          approveBtn.disabled = false;
+          if (discardBtn) discardBtn.disabled = false;
+          return;
+        }
+        window.location.href = data.explore_url;
+      } catch {
+        draftMsg.textContent = "Network error while publishing draft.";
+        approveBtn.disabled = false;
+        if (discardBtn) discardBtn.disabled = false;
+      }
+    });
+
+    discardBtn?.addEventListener("click", async () => {
+      if (!window.confirm("Discard this draft and delete its temporary uploaded video?")) return;
+      discardBtn.disabled = true;
+      if (approveBtn) approveBtn.disabled = true;
+      draftMsg.textContent = "Deleting draft…";
+      await fetch(`/api/create/jobs/${encodeURIComponent(draftInfo!.job_id)}`, {
+        method: "DELETE",
+        credentials: "same-origin",
+        headers: { "X-KnowRelay-CSRF": "1" },
+      }).catch(() => {});
+      window.location.href = "/create/";
+    });
+  }
+
   const videoEl = shellEl.querySelector<HTMLVideoElement>("#source-video")!;
   const fallbackEl = shellEl.querySelector<HTMLElement>("#video-fallback")!;
   const fallbackMsg = shellEl.querySelector<HTMLElement>("#video-fallback-msg")!;
@@ -275,11 +467,20 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
   const creditLine = shellEl.querySelector<HTMLElement>("#media-credit-line")!;
   const panelEl = shellEl.querySelector<HTMLElement>("#panel-inspector")!;
   const sourceSwitcherEl = shellEl.querySelector<HTMLElement>("#source-switcher");
+  const autoFollowToggle = shellEl.querySelector<HTMLInputElement>("#auto-follow-toggle")!;
 
   let pendingSeekSeconds: number | null = null;
+  let lastAutoScrolledKey = "";
 
   function activeMediaRecord() {
     return view.source_media.find((m) => m.media_id === state.activeMediaId) || view.source_media[0];
+  }
+
+  function mediaUrlFor(mediaId: string, downloadUrl: string): string {
+    if (draftInfo) {
+      return `/api/create/jobs/${encodeURIComponent(draftInfo.job_id)}/media`;
+    }
+    return resolveMediaSrc(mediaId, downloadUrl);
   }
 
   function renderSourceBar(): void {
@@ -295,6 +496,7 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
         const nextId = btn.dataset.mediaId;
         if (nextId && nextId !== state.activeMediaId) {
           switchSourceMedia(nextId, null);
+          applyPlaybackSync(false);
         }
       });
     });
@@ -309,10 +511,13 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
     cueTimeline.innerHTML = cues
       .map((c) => {
         const linkedEv = view.evidence_explorer.find(
-          (e) => e.media_id === c.media_id && e.start_ms === c.start_ms,
+          (e) => e.media_id === c.media_id && e.start_ms === c.start_ms && e.end_ms === c.end_ms,
         );
-        const isActive = linkedEv && linkedEv.evidence_id === state.selectedEvidenceId;
-        return `<button type="button" class="cue-btn${isActive ? " is-active" : ""}" data-media="${escapeHtml(c.media_id)}" data-start="${c.start_ms}" data-end="${c.end_ms}" data-ev="${escapeHtml(linkedEv?.evidence_id || "")}" title="${escapeHtml(c.label)}">${escapeHtml(c.start_label)}–${escapeHtml(c.end_label)}</button>`;
+        const evId = linkedEv?.evidence_id || "";
+        const isActive =
+          (evId && evId === state.selectedEvidenceId) ||
+          (evId && state.playbackActiveEvidenceIds.includes(evId));
+        return `<button type="button" class="cue-btn${isActive ? " is-active" : ""}" data-media="${escapeHtml(c.media_id)}" data-start="${c.start_ms}" data-end="${c.end_ms}" data-ev="${escapeHtml(evId)}" title="${escapeHtml(c.label)}">${escapeHtml(c.start_label)}–${escapeHtml(c.end_label)}</button>`;
       })
       .join("");
     cueTimeline.querySelectorAll<HTMLButtonElement>(".cue-btn").forEach((btn) => {
@@ -331,6 +536,121 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
     creditLine.innerHTML = `<strong>${escapeHtml(media.title)}</strong> · Creator: ${escapeHtml(media.creator)} · License: <a href="${escapeHtml(media.license_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(media.license_id)}</a> · <a href="${escapeHtml(media.source_url)}" target="_blank" rel="noopener noreferrer">Source page</a>`;
   }
 
+  function updateActiveCueBox(currentTimeMs: number): void {
+    const sync = resolvePlaybackSync(view, state.activeMediaId, currentTimeMs);
+    const primaryEv =
+      (sync.primaryEvidenceId ? evidenceById.get(sync.primaryEvidenceId) : null) ||
+      (state.selectedEvidenceId ? evidenceById.get(state.selectedEvidenceId) : null);
+    const primaryAct =
+      (sync.primaryActionId ? actionById.get(sync.primaryActionId) : null) ||
+      (state.selectedActionId ? actionById.get(state.selectedActionId) : null);
+    const clock = formatMs(Math.max(0, Math.round(currentTimeMs)));
+
+    if (!primaryEv && !primaryAct) {
+      activeCueBox.innerHTML = `<strong>Playback:</strong> <span class="mono">${clock}</span> — Between recorded evidence intervals. Click any step or timestamp to seek.`;
+      return;
+    }
+
+    const overlapNote =
+      sync.activeEvidenceIds.length > 1
+        ? ` <span class="tag tag-neutral">${sync.activeEvidenceIds.length} overlapping windows</span>`
+        : "";
+    const statusNote = sync.inGap && currentTimeMs > 0 ? " (nearest prior step)" : "";
+    const actTitle = primaryAct ? resolveText(primaryAct.action_title, "en") : "";
+
+    let bilingualSnippet = "";
+    if (primaryAct && isBilingual && !isUndMode) {
+      const displayLang = state.activeLang === "side-by-side" ? targetLangs[0] || "en" : state.activeLang;
+      const src = getSourceDisplay(primaryAct.action_title, "");
+      const tr = getTranslation(primaryAct.action_title, displayLang);
+      if (src.text && tr.technical && src.text !== tr.technical) {
+        bilingualSnippet = `<div class="cue-bilingual"><span><strong>${escapeHtml(primaryAct.action_title.source_language)}:</strong> ${escapeHtml(src.text)}</span> · <span><strong>${escapeHtml(tr.language)}:</strong> ${escapeHtml(tr.technical)}</span></div>`;
+      }
+    }
+
+    activeCueBox.innerHTML = `
+      <div><strong>At <span class="mono">${clock}</span>${statusNote}:</strong> ${
+        primaryEv ? `<span class="mono">${escapeHtml(primaryEv.timestamp_label)}</span>` : ""
+      }${actTitle ? ` — ${escapeHtml(actTitle)}` : ""}${overlapNote}</div>
+      ${primaryEv ? `<div class="muted">${escapeHtml(primaryEv.visual_observation)}</div>` : ""}
+      ${bilingualSnippet}
+    `;
+  }
+
+  /** Lightweight class/aria sync on timeupdate — never destroys DOM or focus. */
+  function applyPlaybackSync(allowScroll: boolean): void {
+    const currentMs = Math.max(0, (videoEl.currentTime || 0) * 1000);
+    const sync = resolvePlaybackSync(view, state.activeMediaId, currentMs);
+
+    state.playbackPrimaryActionId = sync.primaryActionId;
+    state.playbackActiveActionIds = sync.activeActionIds;
+    state.playbackPrimaryEvidenceId = sync.primaryEvidenceId;
+    state.playbackActiveEvidenceIds = sync.activeEvidenceIds;
+
+    if (state.autoFollow && !sync.inGap && sync.primaryActionId) {
+      state.selectedActionId = sync.primaryActionId;
+      state.selectedStageId = actionById.get(sync.primaryActionId)?.stage_id || state.selectedStageId;
+    }
+    if (state.autoFollow && !sync.inGap && sync.primaryEvidenceId) {
+      state.selectedEvidenceId = sync.primaryEvidenceId;
+    }
+
+    // Update cue timeline buttons in place
+    cueTimeline.querySelectorAll<HTMLButtonElement>(".cue-btn").forEach((btn) => {
+      const evId = btn.dataset.ev || "";
+      const active =
+        (evId && sync.activeEvidenceIds.includes(evId)) ||
+        (evId && !sync.activeEvidenceIds.length && evId === state.selectedEvidenceId);
+      btn.classList.toggle("is-active", Boolean(active));
+      btn.classList.toggle("is-primary-cue", Boolean(evId && evId === sync.primaryEvidenceId));
+    });
+
+    // Update visible inspector cards in place
+    let scrollTarget: HTMLElement | null = null;
+    panelEl.querySelectorAll<HTMLElement>(".action-card[data-action-id]").forEach((card) => {
+      const aid = card.dataset.actionId || "";
+      const isLive = sync.activeActionIds.includes(aid);
+      const isPrimary = aid === sync.primaryActionId;
+      const isSel = aid === state.selectedActionId;
+      card.classList.toggle("is-playback-active", isLive);
+      card.classList.toggle("is-selected", isSel || isPrimary);
+      if (isPrimary) {
+        card.setAttribute("aria-current", "step");
+        if (state.activeTab === "procedure") scrollTarget = card;
+      } else {
+        card.removeAttribute("aria-current");
+      }
+      card.querySelector(".action-select-btn")?.setAttribute("aria-pressed", isSel || isPrimary ? "true" : "false");
+    });
+
+    panelEl.querySelectorAll<HTMLElement>(".evidence-card[data-evidence-id]").forEach((card) => {
+      const eid = card.dataset.evidenceId || "";
+      const isLive = sync.activeEvidenceIds.includes(eid);
+      const isPrimary = eid === sync.primaryEvidenceId;
+      card.classList.toggle("is-playback-active", isLive);
+      card.classList.toggle("is-selected", eid === state.selectedEvidenceId || isPrimary);
+      if (isPrimary && state.activeTab === "evidence") scrollTarget = card;
+    });
+
+    panelEl.querySelectorAll<HTMLElement>(".claim-card[data-evidence-ids]").forEach((card) => {
+      const rawIds = (card.dataset.evidenceIds || "").split(",").filter(Boolean);
+      const matches = rawIds.some((id) => sync.activeEvidenceIds.includes(id));
+      card.classList.toggle("is-playback-active", matches);
+      if (matches && !scrollTarget && state.activeTab === "claims") scrollTarget = card;
+    });
+
+    updateActiveCueBox(currentMs);
+
+    const scrollKey = `${state.activeTab}:${sync.primaryEvidenceId || sync.primaryActionId || ""}`;
+    if (allowScroll && state.autoFollow && scrollTarget && scrollKey !== lastAutoScrolledKey) {
+      lastAutoScrolledKey = scrollKey;
+      const targetEl = scrollTarget as HTMLElement;
+      if (!isElementMostlyVisible(targetEl)) {
+        targetEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    }
+  }
+
   function switchSourceMedia(mediaId: string, seekMs: number | null): void {
     const media = view.source_media.find((m) => m.media_id === mediaId);
     if (!media) return;
@@ -338,7 +658,7 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
     state.mediaUnavailable = false;
     videoEl.hidden = false;
     fallbackEl.hidden = true;
-    const targetSrc = resolveMediaSrc(media.media_id, media.download_url);
+    const targetSrc = mediaUrlFor(media.media_id, media.download_url);
     pendingSeekSeconds = seekMs !== null ? seekMs / 1000 : null;
     if (videoEl.getAttribute("src") !== targetSrc) {
       videoEl.setAttribute("src", targetSrc);
@@ -348,7 +668,7 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
         videoEl.currentTime = pendingSeekSeconds;
         pendingSeekSeconds = null;
       } catch {
-        // Defer to loadedmetadata
+        // Wait for loadedmetadata
       }
     }
     renderSourceBar();
@@ -365,6 +685,19 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
       videoEl.currentTime = clamped;
       pendingSeekSeconds = null;
     }
+    applyPlaybackSync(false);
+  });
+
+  videoEl.addEventListener("timeupdate", () => {
+    applyPlaybackSync(true);
+  });
+
+  videoEl.addEventListener("seeked", () => {
+    applyPlaybackSync(state.autoFollow);
+  });
+
+  videoEl.addEventListener("pause", () => {
+    applyPlaybackSync(false);
   });
 
   videoEl.addEventListener("error", () => {
@@ -373,11 +706,11 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
     videoEl.hidden = true;
     fallbackEl.hidden = false;
     fallbackMsg.textContent =
-      "The video stream could not be loaded in this environment. You can still inspect the entire procedure, claims, glossary, and uncertainty log, or open the original source directly.";
+      "The video stream could not be loaded right now. You can still inspect the full procedure, claims, glossary, and uncertainty log, or open the original source directly.";
     fallbackLink.href = media?.source_url || "https://commons.wikimedia.org";
   });
 
-  function seekToEvidence(mediaId: string, startMs: number, endMs: number, evId: string | null): void {
+  function seekToEvidence(mediaId: string, startMs: number, _endMs: number, evId: string | null): void {
     state.selectedEvidenceId = evId;
     const ev = evId ? evidenceById.get(evId) : null;
     if (ev?.linked_action_ids?.[0]) {
@@ -387,23 +720,30 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
         state.selectedStageId = act.stage_id;
       }
     }
-    const label = `${formatMs(startMs)}–${formatMs(endMs)}`;
-    const mediaTitle = view.source_media.find((m) => m.media_id === mediaId)?.title || mediaId;
-    activeCueBox.innerHTML = `<strong>Active interval:</strong> <span class="mono">${label}</span> in <em>${escapeHtml(mediaTitle)}</em>${
-      ev
-        ? `<br>${escapeHtml(ev.visual_observation)}${
-            ev.source_excerpt ? `<br><span class="muted"><strong>Source excerpt (${escapeHtml(ev.excerpt_type)}):</strong> ${escapeHtml(ev.source_excerpt)}</span>` : ""
-          }`
-        : ""
-    }<br><span class="muted">Approximate observation window — confirm exact moment in the player.</span>`;
-
+    lastAutoScrolledKey = "";
     switchSourceMedia(mediaId, startMs);
+    renderInspector();
+    updateActiveCueBox(startMs);
+  }
+
+  function seekToAction(act: ProcedureOutlineItem): void {
+    state.selectedActionId = act.action_id;
+    state.selectedStageId = act.stage_id;
+    const firstEv = act.evidence_ids.map((id) => evidenceById.get(id)).find(Boolean);
+    if (firstEv) {
+      seekToEvidence(firstEv.media_id, firstEv.start_ms, firstEv.end_ms, firstEv.evidence_id);
+      return;
+    }
+    if (act.first_media_id && typeof act.first_timestamp_ms === "number") {
+      switchSourceMedia(act.first_media_id, act.first_timestamp_ms);
+    }
     renderInspector();
   }
 
   function bindSeekButtons(container: HTMLElement): void {
     container.querySelectorAll<HTMLButtonElement>("button[data-seek-ev]").forEach((btn) => {
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
         const evId = btn.dataset.seekEv || "";
         const ev = evidenceById.get(evId);
         if (!ev) return;
@@ -420,7 +760,7 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
              <ul>${view.safety_considerations
                .map(
                  (s) =>
-                   `<li><span class="tag tag-warning">${escapeHtml(s.severity.toUpperCase())}</span> <span class="tag tag-${escapeHtml(s.epistemic_status)}">${escapeHtml(epistemicLabel(s.epistemic_status))}</span> ${escapeHtml(resolveText(s.description, state.activeLang === "side-by-side" ? "en" : state.activeLang))}</li>`,
+                   `<li><span class="tag tag-warning">${escapeHtml(s.severity.toUpperCase())}</span> <span class="tag tag-${escapeHtml(s.epistemic_status)}">${escapeHtml(epistemicLabel(s.epistemic_status))}</span> ${escapeHtml(resolveText(s.description, state.activeLang === "side-by-side" ? targetLangs[0] || "en" : state.activeLang))}</li>`,
                )
                .join("")}</ul>
            </div>`
@@ -432,10 +772,11 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
         .map(
           (stage) => `
           <div class="stage-block">
-            <h2 class="stage-heading">Stage ${stage.stage_order}: ${escapeHtml(resolveText(stage.title, state.activeLang === "side-by-side" ? "en" : state.activeLang))}</h2>
+            <h2 class="stage-heading">Stage ${stage.stage_order}: ${escapeHtml(resolveText(stage.title, state.activeLang === "side-by-side" ? targetLangs[0] || "en" : state.activeLang))}</h2>
             ${stage.actions
               .map((act) => {
                 const isSelected = act.action_id === state.selectedActionId;
+                const isLive = state.playbackActiveActionIds.includes(act.action_id);
                 const deps =
                   act.depends_on_action_ids.length > 0
                     ? `<span><strong>Depends on:</strong> ${act.depends_on_action_ids.map((id) => escapeHtml(actionById.get(id) ? resolveText(actionById.get(id)!.action_title, "en") : id)).join(", ")}</span>`
@@ -453,14 +794,14 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
                   .join("");
 
                 return `
-                  <article class="action-card${isSelected ? " is-selected" : ""}" data-action-id="${escapeHtml(act.action_id)}">
-                    <button type="button" class="action-select-btn" data-select-action="${escapeHtml(act.action_id)}" aria-pressed="${isSelected ? "true" : "false"}">
+                  <article class="action-card${isSelected ? " is-selected" : ""}${isLive ? " is-playback-active" : ""}" data-action-id="${escapeHtml(act.action_id)}"${act.action_id === state.playbackPrimaryActionId ? ' aria-current="step"' : ""}>
+                    <button type="button" class="action-select-btn" data-select-action="${escapeHtml(act.action_id)}" aria-pressed="${isSelected ? "true" : "false"}" title="Select step and jump video to this moment">
                       <span class="action-title-row">
-                        <strong>${stage.stage_order}.${act.action_order} ${escapeHtml(resolveText(act.action_title, state.activeLang === "side-by-side" ? "en" : state.activeLang))}</strong>
+                        <strong>${stage.stage_order}.${act.action_order} ${escapeHtml(resolveText(act.action_title, state.activeLang === "side-by-side" ? targetLangs[0] || "en" : state.activeLang))}</strong>
                         <span class="tag tag-${escapeHtml(act.epistemic_status)}">${escapeHtml(epistemicLabel(act.epistemic_status))}</span>
                       </span>
                     </button>
-                    ${renderLocalizedBlock(act.instruction, state.activeLang, isUndMode)}
+                    ${renderLocalizedBlock(act.instruction, state.activeLang, isUndMode, targetLangs, langLabels)}
                     <div class="action-meta-row">
                       ${deps}
                       ${recovery}
@@ -507,6 +848,9 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
           : filtered
               .map(({ action, claim }) => {
                 const isSelected = claim.claim_id === state.selectedClaimId;
+                const isLive = claim.evidence_ids.some((id) =>
+                  state.playbackActiveEvidenceIds.includes(id),
+                );
                 const evBtns = claim.evidence_ids
                   .map((evId) => {
                     const ev = evidenceById.get(evId);
@@ -515,13 +859,13 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
                   })
                   .join("");
                 return `
-                  <article class="claim-card${isSelected ? " is-selected" : ""}">
+                  <article class="claim-card${isSelected ? " is-selected" : ""}${isLive ? " is-playback-active" : ""}" data-evidence-ids="${escapeHtml(claim.evidence_ids.join(","))}">
                     <div class="tag-row">
                       <span class="tag tag-${escapeHtml(claim.epistemic_status)}">${escapeHtml(epistemicLabel(claim.epistemic_status))}</span>
                       <span class="tag tag-neutral">${claim.verification_source ? "Externally Verified" : "Unverified"}</span>
                     </div>
                     <p class="muted"><strong>Action:</strong> ${escapeHtml(resolveText(action.action_title, "en"))}</p>
-                    ${renderLocalizedBlock(claim.statement, state.activeLang, isUndMode)}
+                    ${renderLocalizedBlock(claim.statement, state.activeLang, isUndMode, targetLangs, langLabels)}
                     ${claim.uncertainty_note ? `<p class="muted"><strong>Uncertainty note:</strong> ${escapeHtml(claim.uncertainty_note)}</p>` : ""}
                     <div class="evidence-actions">
                       ${evBtns || `<span class="muted">No timestamped evidence link attached.</span>`}
@@ -537,10 +881,11 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
 
   function renderEvidenceTab(): string {
     return `
-      <p class="muted">Each entry maps to a specific source video and approximate time interval. Multi-video packages seek automatically to the correct recording.</p>
+      <p class="muted">Each entry maps to a specific source video and approximate time interval. Multi-video packages switch recordings automatically.</p>
       ${view.evidence_explorer
         .map((ev) => {
           const mediaTitle = view.source_media.find((m) => m.media_id === ev.media_id)?.title || ev.media_id;
+          const isLive = state.playbackActiveEvidenceIds.includes(ev.evidence_id);
           const excerptBlock = ev.source_excerpt
             ? `<div class="bilingual-grid">
                  <div class="lang-pane">
@@ -555,7 +900,7 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
             : `<p class="muted"><em>No spoken excerpt recorded (${escapeHtml(ev.excerpt_type)}).</em></p>`;
 
           return `
-            <article class="evidence-card${ev.evidence_id === state.selectedEvidenceId ? " is-selected" : ""}">
+            <article class="evidence-card${ev.evidence_id === state.selectedEvidenceId ? " is-selected" : ""}${isLive ? " is-playback-active" : ""}" data-evidence-id="${escapeHtml(ev.evidence_id)}">
               <div class="action-title-row">
                 <button type="button" class="seek-btn" data-seek-ev="${escapeHtml(ev.evidence_id)}">Seek ${escapeHtml(ev.timestamp_label)}</button>
                 <span class="tag tag-${escapeHtml(ev.epistemic_status)}">${escapeHtml(epistemicLabel(ev.epistemic_status))}</span>
@@ -716,9 +1061,7 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
         const id = btn.dataset.selectAction || "";
         const act = actionById.get(id);
         if (!act) return;
-        state.selectedActionId = act.action_id;
-        state.selectedStageId = act.stage_id;
-        renderInspector();
+        seekToAction(act);
       });
     });
 
@@ -744,14 +1087,24 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
 
   shellEl.querySelector<HTMLSelectElement>("#lang-switcher")?.addEventListener("change", (ev) => {
     state.activeLang = (ev.target as HTMLSelectElement).value;
-    // Intentionally preserves selectedStageId, selectedActionId, selectedClaimId, selectedEvidenceId, and activeTab.
     renderInspector();
+    updateActiveCueBox((videoEl.currentTime || 0) * 1000);
+  });
+
+  autoFollowToggle.addEventListener("change", () => {
+    state.autoFollow = autoFollowToggle.checked;
+    if (state.autoFollow) {
+      lastAutoScrolledKey = "";
+      applyPlaybackSync(true);
+    }
   });
 
   shellEl.querySelectorAll<HTMLButtonElement>(".tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.activeTab = (btn.dataset.tab as StudioTab) || "procedure";
+      lastAutoScrolledKey = "";
       renderInspector();
+      applyPlaybackSync(false);
     });
   });
 
@@ -759,4 +1112,5 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
     switchSourceMedia(view.source_media[0].media_id, null);
   }
   renderInspector();
+  updateActiveCueBox(0);
 }

@@ -1,4 +1,4 @@
-import { renderFooter, renderHeader } from "../lib/brand";
+import { initChrome, renderFooter, renderHeader } from "../lib/brand";
 
 export function renderAbout(root: HTMLElement): void {
   root.innerHTML = `
@@ -74,7 +74,7 @@ export function renderAbout(root: HTMLElement): void {
           <h2>Privacy &amp; software licensing status</h2>
           <ul>
             <li><strong>Analytics:</strong> Cookieless CFLab Analytics (<span class="mono">as_2AOokX2wx8pDf7Y1r06oEI</span>) honors Do Not Track and Global Privacy Control, captures only standard UTM parameters, and stays inert on <span class="mono">localhost</span>, <span class="mono">127.0.0.1</span>, preview hosts, and <span class="mono">404</span> pages.</li>
-            <li><strong>Credentials &amp; paid inference:</strong> Long-lived Gemini keys never enter the browser. Phase 3 Live coaching uses an owner-authenticated local token broker that fails closed by default; real novice learning outcomes remain marked <em>preliminary_unverified</em> until the owner completes the test.</li>
+            <li><strong>Credentials &amp; paid inference:</strong> Long-lived Gemini keys never enter the browser. Adding videos and optional Live coaching use an owner-only KnowRelay access code (stored as an HttpOnly browser-session cookie) with fail-closed server-side spending ceilings.</li>
             <li><strong>Software license:</strong> Final software license selection is deferred pending competition eligibility confirmation.</li>
           </ul>
         </div>
@@ -82,4 +82,5 @@ export function renderAbout(root: HTMLElement): void {
     </main>
     ${renderFooter()}
   `;
+  initChrome(root, "/about/");
 }

@@ -48,7 +48,7 @@ export interface LiveAdapterCallbacks {
 
 export interface LiveStartOptions {
   packageView: AppPackageView;
-  ownerToken: string;
+  ownerToken?: string;
   model: "gemini-live-1" | "gemini-live-duplex-1";
   enableCamera: boolean;
   enableMicrophone: boolean;
@@ -193,7 +193,7 @@ export class GeminiLiveAdapter implements CoachingObserverAdapter {
       await this.stopSession();
     }
     this.stopping = false;
-    this.ownerTokenInMemory = opts.ownerToken;
+    this.ownerTokenInMemory = opts.ownerToken?.trim() || null;
     this.activePackageView = opts.packageView;
     this.previewEl = opts.videoPreviewEl;
     this.videoPaused = false;
@@ -244,13 +244,17 @@ export class GeminiLiveAdapter implements CoachingObserverAdapter {
     this.callbacks.onStatus("creating_session", "Requesting authenticated ephemeral session…");
     let grant: LiveSessionGrant;
     try {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "X-KnowRelay-CSRF": "1",
+      };
+      if (this.ownerTokenInMemory) {
+        headers.Authorization = `Bearer ${this.ownerTokenInMemory}`;
+      }
       const res = await fetch("/api/live/sessions", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-KnowRelay-CSRF": "1",
-          Authorization: `Bearer ${opts.ownerToken}`,
-        },
+        credentials: "same-origin",
+        headers,
         body: JSON.stringify({
           package_id: opts.packageView.package_id,
           action_id: currentActionId,
@@ -543,13 +547,17 @@ export class GeminiLiveAdapter implements CoachingObserverAdapter {
     this.grant = null;
     this.ownerTokenInMemory = null;
 
-    if (activeGrant && ownerTok) {
+    if (activeGrant) {
+      const termHeaders: Record<string, string> = {
+        "X-KnowRelay-CSRF": "1",
+      };
+      if (ownerTok) {
+        termHeaders.Authorization = `Bearer ${ownerTok}`;
+      }
       await fetch(`/api/live/sessions/${encodeURIComponent(activeGrant.session_id)}/terminate`, {
         method: "POST",
-        headers: {
-          "X-KnowRelay-CSRF": "1",
-          Authorization: `Bearer ${ownerTok}`,
-        },
+        credentials: "same-origin",
+        headers: termHeaders,
       }).catch(() => {});
     }
 

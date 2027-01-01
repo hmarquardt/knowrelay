@@ -1,4 +1,4 @@
-import { renderFooter, renderHeader } from "../lib/brand";
+import { initChrome, renderFooter, renderHeader } from "../lib/brand";
 
 export function renderNotFound(root: HTMLElement): void {
   root.innerHTML = `
@@ -21,4 +21,5 @@ export function renderNotFound(root: HTMLElement): void {
     </main>
     ${renderFooter()}
   `;
+  initChrome(root, "/404");
 }

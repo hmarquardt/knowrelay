@@ -1,4 +1,4 @@
-import { renderFooter, renderHeader } from "../lib/brand";
+import { initChrome, renderFooter, renderHeader } from "../lib/brand";
 import { epistemicLabel } from "../lib/format";
 
 export function renderMethodology(root: HTMLElement): void {
@@ -65,10 +65,10 @@ export function renderMethodology(root: HTMLElement): void {
 
           <h2>3. Current limitations</h2>
           <ul>
-            <li><strong>All Phase 1 extractions are preliminary and unreviewed:</strong> Zero packages have yet received independent bilingual or domain-expert sign-off.</li>
+            <li><strong>All published extractions are preliminary and unreviewed:</strong> Independent bilingual and domain-expert verification has not yet been completed.</li>
             <li><strong>Approximate observation intervals:</strong> Timestamp links guide learners near the relevant moment; rapid hand motions or frame sampling can shift boundaries by several seconds.</li>
             <li><strong>No invented cultural knowledge:</strong> For non-verbal or undetermined-language recordings such as Act I Pottery, KnowRelay records visual observations only and leaves meaning open.</li>
-            <li><strong>No simulated live coaching:</strong> Interactive camera feedback with Gemini Live belongs to Phase 3 and is not simulated in Phase 2.</li>
+            <li><strong>Advisory live coaching:</strong> Optional Gemini Live camera coaching is owner-gated and strictly advisory — learners always confirm step completion themselves.</li>
           </ul>
 
           <p>
@@ -79,4 +79,5 @@ export function renderMethodology(root: HTMLElement): void {
     </main>
     ${renderFooter()}
   `;
+  initChrome(root, "/methodology/");
 }

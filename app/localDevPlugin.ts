@@ -165,6 +165,55 @@ function readRequestBody(req: IncomingMessage): Promise<string> {
   });
 }
 
+const OWNER_COOKIE_NAME = "knowrelay_owner_session";
+const OWNER_SESSION_TTL_MS = 8 * 3600 * 1000;
+
+function readCookie(req: IncomingMessage, name: string): string | null {
+  const raw = req.headers.cookie || "";
+  for (const part of raw.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    if (part.slice(0, idx).trim() === name) return part.slice(idx + 1).trim();
+  }
+  return null;
+}
+
+function signSession(secret: string): { value: string; expiresAt: string } {
+  const exp = Date.now() + OWNER_SESSION_TTL_MS;
+  const payload = Buffer.from(JSON.stringify({ v: 1, exp })).toString("base64url");
+  const sig = crypto
+    .createHmac("sha256", `${secret}:knowrelay-session-v1`)
+    .update(payload)
+    .digest("base64url");
+  return { value: `${payload}.${sig}`, expiresAt: new Date(exp).toISOString() };
+}
+
+function verifySessionCookie(req: IncomingMessage, secret: string): { valid: boolean; expiresAt: string | null } {
+  const raw = readCookie(req, OWNER_COOKIE_NAME);
+  if (!raw) return { valid: false, expiresAt: null };
+  const dot = raw.indexOf(".");
+  if (dot <= 0) return { valid: false, expiresAt: null };
+  const payload = raw.slice(0, dot);
+  const sig = raw.slice(dot + 1);
+  const expectedSig = crypto
+    .createHmac("sha256", `${secret}:knowrelay-session-v1`)
+    .update(payload)
+    .digest("base64url");
+  if (!safeEqual(sig, expectedSig)) return { valid: false, expiresAt: null };
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf-8")) as {
+      v?: number;
+      exp?: number;
+    };
+    if (parsed.v !== 1 || typeof parsed.exp !== "number" || Date.now() >= parsed.exp) {
+      return { valid: false, expiresAt: null };
+    }
+    return { valid: true, expiresAt: new Date(parsed.exp).toISOString() };
+  } catch {
+    return { valid: false, expiresAt: null };
+  }
+}
+
 function verifyOwnerAuth(req: IncomingMessage, res: ServerResponse): boolean {
   const expected = getLocalSecret("KNOWRELAY_OWNER_TOKEN");
   if (!expected || expected.length < 16) {
@@ -187,11 +236,14 @@ function verifyOwnerAuth(req: IncomingMessage, res: ServerResponse): boolean {
   }
   const auth = req.headers.authorization || "";
   const provided = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
-  if (!provided || !safeEqual(provided, expected)) {
-    sendJson(res, 401, { error: "unauthorized", message: "Invalid owner authorization token." });
-    return false;
+  if (provided && safeEqual(provided, expected)) {
+    return true;
   }
-  return true;
+  if (verifySessionCookie(req, expected).valid) {
+    return true;
+  }
+  sendJson(res, 401, { error: "unauthorized", message: "Enter your KnowRelay access code." });
+  return false;
 }
 
 function serveRangeFile(
@@ -274,6 +326,55 @@ export function localDevStudioPlugin(): Plugin {
             live_broker_configured: hasGemini && hasOwner,
             data_mode: fs.existsSync(VIEWS_DIR) ? "local_phase1_views" : "synthetic_only",
           });
+          return;
+        }
+
+        if (pathname === "/api/auth/session") {
+          const expected = getLocalSecret("KNOWRELAY_OWNER_TOKEN");
+          const configured = expected.length >= 16;
+          if (req.method === "GET") {
+            const st = configured ? verifySessionCookie(req, expected) : { valid: false, expiresAt: null };
+            sendJson(res, 200, { authenticated: st.valid, configured, expires_at: st.expiresAt });
+            return;
+          }
+          if (req.method === "POST") {
+            if (!configured) {
+              sendJson(res, 503, { error: "access_code_not_configured" });
+              return;
+            }
+            const host = req.headers.host || "";
+            const origin = req.headers.origin || "";
+            if (!origin || !origin.endsWith(`//${host}`)) {
+              sendJson(res, 403, { error: "cross_origin_rejected" });
+              return;
+            }
+            if (req.headers["x-knowrelay-csrf"] !== "1") {
+              sendJson(res, 403, { error: "csrf_header_required" });
+              return;
+            }
+            let payload: Record<string, unknown> = {};
+            try {
+              payload = JSON.parse(await readRequestBody(req)) as Record<string, unknown>;
+            } catch {
+              sendJson(res, 400, { error: "invalid_json" });
+              return;
+            }
+            const code = typeof payload.access_code === "string" ? payload.access_code.trim() : "";
+            if (!code || !safeEqual(code, expected)) {
+              sendJson(res, 401, { error: "invalid_access_code", message: "Incorrect KnowRelay access code." });
+              return;
+            }
+            const minted = signSession(expected);
+            res.setHeader("Set-Cookie", `${OWNER_COOKIE_NAME}=${minted.value}; HttpOnly; SameSite=Strict; Path=/api`);
+            sendJson(res, 200, { authenticated: true, configured: true, expires_at: minted.expiresAt });
+            return;
+          }
+          if (req.method === "DELETE") {
+            res.setHeader("Set-Cookie", `${OWNER_COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/api; Max-Age=0`);
+            sendJson(res, 200, { authenticated: false, configured, expires_at: null });
+            return;
+          }
+          sendJson(res, 405, { error: "method_not_allowed" });
           return;
         }
 
@@ -530,6 +631,8 @@ export function localDevStudioPlugin(): Plugin {
           !path.extname(pathname)
         ) {
           req.url = "/learn/index.html";
+        } else if (pathname === "/create") {
+          req.url = "/create/index.html";
         }
 
         next();

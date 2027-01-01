@@ -13,6 +13,7 @@ export default defineConfig({
         library: path.resolve(__dirname, "library/index.html"),
         explore: path.resolve(__dirname, "explore/index.html"),
         learn: path.resolve(__dirname, "learn/index.html"),
+        create: path.resolve(__dirname, "create/index.html"),
         methodology: path.resolve(__dirname, "methodology/index.html"),
         about: path.resolve(__dirname, "about/index.html"),
         notFound: path.resolve(__dirname, "404.html"),

@@ -1,11 +1,12 @@
 import { fetchLibraryIndex, fetchPackageView, resolveMediaSrc } from "../lib/api";
-import { renderFooter, renderHeader } from "../lib/brand";
+import { initChrome, renderFooter, renderHeader } from "../lib/brand";
 import {
   buildBoundedStepContext,
   observationCategoryLabel,
 } from "../lib/coachingEngine";
 import { epistemicLabel, escapeHtml, formatMs } from "../lib/format";
 import { GeminiLiveAdapter, type LiveSessionStatus } from "../lib/geminiLiveAdapter";
+import { checkOwnerSession, lockOwnerSession, unlockOwnerSession } from "../lib/ownerAuth";
 import { extractPackageSlug } from "../lib/routing";
 import { packageTitleText, resolveText } from "../lib/text";
 import type { AppPackageView, ValidatedObservationResult } from "../types/contract";
@@ -58,16 +59,18 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
     explicitSlug ||
     PREFERRED_PRACTICE_SLUGS.find((id) => library.packages.some((p) => p.package_id === id)) ||
     library.packages[0]?.package_id ||
-    "origami-p1-multivideo";
+    "origami-p3-part1-full";
 
   root.innerHTML = `
     ${renderHeader("/learn/")}
     <main id="main">
       <section class="page-header">
         <div class="container">
-          <p class="eyebrow">Interactive Apprenticeship Workspace</p>
+          <div class="tag-row">
+            <span class="tag tag-independently_verified_fact">Open to everyone · No sign-in required</span>
+          </div>
           <h1 id="learn-title">Loading practice session…</h1>
-          <p id="learn-desc" class="lead">Step through extracted actions deterministically, or opt into owner-authenticated Gemini Live audiovisual coaching.</p>
+          <p id="learn-desc" class="lead">Follow along with synced video clips step by step. Interactive Gemini Live camera coaching is available below as an optional add-on.</p>
         </div>
       </section>
       <div class="container" id="learn-shell">
@@ -76,6 +79,7 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
     </main>
     ${renderFooter()}
   `;
+  initChrome(root, "/learn/");
 
   const titleEl = root.querySelector<HTMLElement>("#learn-title")!;
   const descEl = root.querySelector<HTMLElement>("#learn-desc")!;
@@ -84,11 +88,11 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
   const fetched = await fetchPackageView(requestedSlug);
   if (fetched.status !== "ok") {
     titleEl.textContent = "Practice package unavailable";
-    descEl.textContent = `Could not load "${requestedSlug}" in this environment.`;
+    descEl.textContent = `Could not load "${requestedSlug}" right now.`;
     shellEl.innerHTML = `
       <div class="section-tight">
         <div class="notice notice-danger" role="alert">
-          <p>Run the local Vite dev server to practice extracted packages, or inspect the library for available packages.</p>
+          <p>Return to the library to select an available practice package.</p>
         </div>
         <a class="btn btn-primary" href="/library/">Open Library</a>
       </div>
@@ -113,7 +117,7 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
   titleEl.textContent = `Practice: ${packageTitleText(view.title, "en")}`;
   document.title = `Practice: ${packageTitleText(view.title, "en")} — KnowRelay`;
   descEl.textContent =
-    "Deterministic workflow stays authoritative at all times. Live Gemini coaching is optional, owner-gated, and advisory only — you always confirm each completed step.";
+    "Video-guided practice works immediately with no sign-in or camera. You always confirm each completed step; optional AI coaching is strictly advisory.";
 
   const isFullPart1 = view.package_id === "origami-p3-part1-full";
   const isPartialOrigami = view.package_id === "origami-p1-multivideo";
@@ -122,7 +126,7 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
       ? [
           {
             id: "mat_paper",
-            label: "One clean square or rectangular sheet of solid-color paper (avoid glossy magazine prints for clearer fold visibility)",
+            label: "One clean square or rectangular sheet of solid-color matte paper (avoid glossy magazine prints for clearer fold visibility)",
           },
           { id: "mat_surface", label: "Flat, evenly lit tabletop with contrasting background" },
           { id: "mat_tool", label: "Optional: fingernail or bone folder for crisp creases" },
@@ -139,25 +143,32 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
   let pendingCoachDraft = "";
   let latestObservation: ValidatedObservationResult | null = null;
   let liveStatus: LiveSessionStatus = "idle";
-  let liveStatusMessage = "Live coaching is off. Practice works fully without camera or microphone.";
+  let liveStatusMessage = "Live coaching is off. Video-guided practice works fully without a camera or access code.";
   let videoPaused = false;
   let audioMuted = false;
+  let sessionUnlocked = false;
+  let authConfigured = true;
 
   shellEl.innerHTML = `
     ${
       isPartialOrigami
         ? `<div class="notice notice-warning">
-             <p><strong>Partial Phase 1 coverage:</strong> Windows <span class="mono">00:00–00:30</span> and <span class="mono">02:05–11:55</span> of Part 1 are not in this legacy package. Complete <span class="mono">origami-p3-part1-full</span> for full Part 1 hexagonal ring coverage.</p>
+             <p><strong>Partial coverage:</strong> This earlier extraction covers a subset of Part 1. Open <a href="/learn/origami-p3-part1-full/">the full Hexagonal Ring coaching unit</a> for contiguous coverage.</p>
            </div>`
         : ""
     }
     ${
       isFullPart1
         ? `<div class="notice">
-             <p><strong>Act III Hexagonal Ring Coaching Unit (internal source review — not expert-verified):</strong> Extracted across Part 1 (<span class="mono">00:00–11:55</span>). Any window blocked by upstream safety filters on glossy magazine paper is marked openly in the Uncertainty tab of the Evidence Studio.</p>
+             <p><strong>Hexagonal Ring Practice Unit (preliminary, not expert-verified):</strong> Covers Part 1 (<span class="mono">00:00–11:55</span>). Any uncertainty or overlapping window is documented openly in the <a href="/explore/origami-p3-part1-full/">Evidence Studio</a>.</p>
            </div>`
         : ""
     }
+
+    <section class="practice-section-header" aria-label="Video-guided practice">
+      <h2>Video-Guided Practice Mode</h2>
+      <p class="muted">No account, access code, or camera needed. Work at your own pace with synced reference clips.</p>
+    </section>
 
     <div class="practice-layout">
       <section aria-label="Active practice step and source reference">
@@ -167,7 +178,7 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
           <div class="video-stage">
             <video id="practice-video" controls preload="metadata" playsinline></video>
             <div id="practice-video-fallback" class="video-unavailable" hidden>
-              <p><strong>Reference clip unavailable locally</strong></p>
+              <p><strong>Reference clip unavailable</strong></p>
               <a id="practice-fallback-link" class="btn btn-light" href="#" target="_blank" rel="noopener noreferrer">Open source video</a>
             </div>
           </div>
@@ -198,75 +209,113 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
       </aside>
     </div>
 
-    <section class="live-grid" aria-label="Optional Gemini Live Coaching">
-      <article class="live-card" id="live-camera-card">
+    <section class="coaching-divider" id="live-coaching" aria-labelledby="live-coaching-heading">
+      <div class="coaching-section-intro">
+        <div>
+          <p class="eyebrow">Optional Add-On · Interactive AI Feedback</p>
+          <h2 id="live-coaching-heading">Interactive Gemini Live Coaching</h2>
+          <p class="lead">
+            Add real-time camera and voice feedback alongside the step guide above. Requires a
+            <strong>KnowRelay access code</strong> — this is a site access code for the owner,
+            <strong>not</strong> a Google or Gemini API key. Your browser never receives or stores API keys.
+          </p>
+        </div>
         <div class="tag-row">
           <span class="tag status-dot-off" id="live-status-badge">Live Coach: Off</span>
-          <span class="tag tag-neutral">Owner-gated · No raw recording</span>
+          <span class="tag tag-neutral">No raw recording stored</span>
         </div>
-        <h2>Learner workspace &amp; camera</h2>
-        <p id="live-status-msg" class="muted" role="status" aria-live="polite"></p>
+      </div>
 
-        <div class="live-field">
-          <label for="owner-token-input">Owner authorization token (kept in memory only)</label>
-          <input type="password" id="owner-token-input" autocomplete="off" placeholder="Required only to start a Live session" />
-        </div>
-        <div class="live-field">
-          <label for="live-model-select">Live model</label>
-          <select id="live-model-select">
-            <option value="gemini-live-1" selected>gemini-live-1 (Recommended — turn-based + tools + text)</option>
-            <option value="gemini-live-duplex-1">gemini-live-duplex-1 (Audio/video only — no text turns)</option>
-          </select>
-        </div>
-        <div class="live-field">
-          <label for="camera-select">Camera device (optional)</label>
-          <select id="camera-select"><option value="">Default camera</option></select>
-        </div>
-        <div class="live-checks">
-          <label class="check-label"><input type="checkbox" id="opt-in-camera" checked /><span>Enable camera (1 FPS preview)</span></label>
-          <label class="check-label"><input type="checkbox" id="opt-in-mic" checked /><span>Enable microphone</span></label>
-        </div>
-
-        <div class="camera-stage">
-          <video id="learner-camera-preview" autoplay muted playsinline hidden></video>
-          <div id="camera-placeholder" class="camera-placeholder">
-            <strong>Camera inactive</strong><br />
-            Position your camera angled slightly above a contrasting tabletop so both hands and paper edges stay visible. Click <em>Start Live Coaching</em> only when ready.
+      <div class="setup-steps" aria-label="Quick setup instructions">
+        <div class="setup-step">
+          <span class="setup-step-num">1</span>
+          <div>
+            <strong>Position your camera</strong>
+            <p class="muted">Angle ~45° down at a flat, contrasting tabletop with solid matte paper and good lighting. Keep both hands and all paper edges in view.</p>
           </div>
         </div>
-
-        <div class="live-controls-row">
-          <button type="button" class="btn btn-primary" id="start-live-btn">Start Live Coaching</button>
-          <button type="button" class="btn" id="check-fold-btn" disabled>Check my fold</button>
-          <button type="button" class="btn" id="pause-cam-btn" disabled>Pause camera</button>
-          <button type="button" class="btn" id="mute-mic-btn" disabled>Mute mic</button>
-          <button type="button" class="btn btn-copper" id="stop-live-btn" disabled>Stop session</button>
+        <div class="setup-step">
+          <span class="setup-step-num">2</span>
+          <div>
+            <strong>Unlock &amp; start coaching</strong>
+            <p class="muted">Enter your KnowRelay access code once per browser session, leave camera/mic checked, click <em>Start Live Coaching</em>, and tap <em>Check my fold</em> or speak naturally.</p>
+          </div>
         </div>
-        <audio id="coach-audio-out" autoplay class="hidden-audio"></audio>
-      </article>
-
-      <article class="live-card">
-        <div class="tag-row">
-          <span class="tag tag-neutral">Structured Coach Feedback</span>
+        <div class="setup-step">
+          <span class="setup-step-num">3</span>
+          <div>
+            <strong>Confirm &amp; end cleanly</strong>
+            <p class="muted">Click <em>Mark step complete</em> yourself when satisfied. Click <em>Stop session</em> when done to release your camera/mic and close the remote AI session.</p>
+          </div>
         </div>
-        <h2>AI Coach transcript &amp; observations</h2>
-        <p class="muted">The coach uses bounded context from the current step. It cannot invent new steps or confirm completion on your behalf.</p>
+      </div>
 
-        <div id="live-observation-slot">
-          <p class="muted">No structured observation yet. Start a Live session and click <em>Check my fold</em> or ask a question.</p>
-        </div>
+      <div class="live-grid">
+        <article class="live-card" id="live-camera-card">
+          <h3>Learner workspace &amp; camera</h3>
+          <p id="live-status-msg" class="muted" role="status" aria-live="polite"></p>
 
-        <div id="live-transcript" class="transcript-log" aria-live="polite" aria-label="Coaching transcript">
-          <p class="muted">Transcript will appear here during an active Live session.</p>
-        </div>
+          <div id="access-status-bar" class="access-box">
+            <p class="muted">Checking KnowRelay session access…</p>
+          </div>
 
-        <form id="coach-question-form" class="coach-question-form">
-          <label for="coach-question-input" class="sr-only">Ask the coach a question</label>
-          <input type="text" id="coach-question-input" placeholder="Ask about this step (e.g., why fold both ways?)…" />
-          <button type="submit" class="btn" id="ask-coach-btn" disabled>Ask coach</button>
-          <button type="button" class="btn" id="show-demo-btn">Show source demo</button>
-        </form>
-      </article>
+          <div class="live-field">
+            <label for="live-model-select">Live model</label>
+            <select id="live-model-select">
+              <option value="gemini-live-1" selected>gemini-live-1 (Recommended — turn-based + tools + text)</option>
+              <option value="gemini-live-duplex-1">gemini-live-duplex-1 (Audio/video only — no text turns)</option>
+            </select>
+          </div>
+          <div class="live-field">
+            <label for="camera-select">Camera device (optional)</label>
+            <select id="camera-select"><option value="">Default camera</option></select>
+          </div>
+          <div class="live-checks">
+            <label class="check-label"><input type="checkbox" id="opt-in-camera" checked /><span>Enable camera (1 FPS preview)</span></label>
+            <label class="check-label"><input type="checkbox" id="opt-in-mic" checked /><span>Enable microphone</span></label>
+          </div>
+
+          <div class="camera-stage">
+            <video id="learner-camera-preview" autoplay muted playsinline hidden></video>
+            <div id="camera-placeholder" class="camera-placeholder">
+              <strong>Camera inactive</strong><br />
+              Click <em>Start Live Coaching</em> only when your paper and tabletop are ready.
+            </div>
+          </div>
+
+          <div class="live-controls-row">
+            <button type="button" class="btn btn-primary" id="start-live-btn" disabled>Start Live Coaching</button>
+            <button type="button" class="btn" id="check-fold-btn" disabled>Check my fold</button>
+            <button type="button" class="btn" id="pause-cam-btn" disabled>Pause camera</button>
+            <button type="button" class="btn" id="mute-mic-btn" disabled>Mute mic</button>
+            <button type="button" class="btn btn-copper" id="stop-live-btn" disabled>Stop session</button>
+          </div>
+          <audio id="coach-audio-out" autoplay class="hidden-audio"></audio>
+        </article>
+
+        <article class="live-card">
+          <div class="tag-row">
+            <span class="tag tag-neutral">Structured Coach Feedback</span>
+          </div>
+          <h3>AI Coach transcript &amp; observations</h3>
+          <p class="muted">The coach only sees bounded context for the current step. It cannot invent steps or mark steps complete for you.</p>
+
+          <div id="live-observation-slot">
+            <p class="muted">No structured observation yet. Start a Live session and click <em>Check my fold</em> or ask a question.</p>
+          </div>
+
+          <div id="live-transcript" class="transcript-log" aria-live="polite" aria-label="Coaching transcript">
+            <p class="muted">Transcript will appear here during an active Live session.</p>
+          </div>
+
+          <form id="coach-question-form" class="coach-question-form">
+            <label for="coach-question-input" class="sr-only">Ask the coach a question</label>
+            <input type="text" id="coach-question-input" placeholder="Ask about this step (e.g., why fold both ways?)…" />
+            <button type="submit" class="btn" id="ask-coach-btn" disabled>Ask coach</button>
+            <button type="button" class="btn" id="show-demo-btn">Show source demo</button>
+          </form>
+        </article>
+      </div>
     </section>
   `;
 
@@ -283,7 +332,7 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
   const liveCardEl = shellEl.querySelector<HTMLElement>("#live-camera-card")!;
   const liveBadge = shellEl.querySelector<HTMLElement>("#live-status-badge")!;
   const liveStatusMsg = shellEl.querySelector<HTMLElement>("#live-status-msg")!;
-  const ownerTokenInput = shellEl.querySelector<HTMLInputElement>("#owner-token-input")!;
+  const accessBox = shellEl.querySelector<HTMLElement>("#access-status-bar")!;
   const liveModelSelect = shellEl.querySelector<HTMLSelectElement>("#live-model-select")!;
   const cameraSelect = shellEl.querySelector<HTMLSelectElement>("#camera-select")!;
   const optInCam = shellEl.querySelector<HTMLInputElement>("#opt-in-camera")!;
@@ -305,6 +354,65 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
 
   let activeMediaId = "";
   let pendingSeekSec: number | null = null;
+
+  function renderAccessBox(errorText?: string): void {
+    if (!authConfigured) {
+      accessBox.innerHTML = `<p class="muted"><strong>Live coaching unavailable here:</strong> No KnowRelay access code is configured on this server. Video-guided practice remains fully usable.</p>`;
+      return;
+    }
+    if (sessionUnlocked) {
+      accessBox.innerHTML = `
+        <div class="access-unlocked-row">
+          <div>
+            <span class="tag status-dot-live">Access unlocked</span>
+            <span class="muted"> Active for this browser session (works on <strong>Add a Video</strong> too).</span>
+          </div>
+          <button type="button" class="btn btn-sm" id="lock-access-btn">Lock access</button>
+        </div>`;
+      accessBox.querySelector("#lock-access-btn")?.addEventListener("click", async () => {
+        if (adapter.isActive) await adapter.stopSession();
+        await lockOwnerSession();
+        sessionUnlocked = false;
+        renderAccessBox();
+        updateLiveUI();
+      });
+      return;
+    }
+    accessBox.innerHTML = `
+      <form id="unlock-access-form" class="unlock-inline-form">
+        <div class="live-field">
+          <label for="access-code-input">KnowRelay access code <span class="muted">(not a Gemini API key)</span></label>
+          <div class="unlock-row">
+            <input type="password" id="access-code-input" autocomplete="off" placeholder="Enter your KnowRelay access code" />
+            <button type="submit" class="btn btn-primary btn-sm" id="unlock-access-btn">Unlock</button>
+          </div>
+        </div>
+        <p class="muted access-note">Stored securely as an HttpOnly session cookie — carries across KnowRelay pages until you close your browser or click <em>Lock access</em>.</p>
+        ${errorText ? `<p class="access-error" role="alert">${escapeHtml(errorText)}</p>` : ""}
+      </form>`;
+    accessBox.querySelector<HTMLFormElement>("#unlock-access-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const input = accessBox.querySelector<HTMLInputElement>("#access-code-input")!;
+      const btn = accessBox.querySelector<HTMLButtonElement>("#unlock-access-btn")!;
+      const code = input.value.trim();
+      if (!code) {
+        renderAccessBox("Enter your KnowRelay access code first.");
+        return;
+      }
+      btn.disabled = true;
+      const res = await unlockOwnerSession(code);
+      input.value = "";
+      if (!res.ok) {
+        renderAccessBox(res.message);
+        return;
+      }
+      sessionUnlocked = true;
+      liveStatus = "idle";
+      liveStatusMessage = "KnowRelay access unlocked. Click Start Live Coaching when ready.";
+      renderAccessBox();
+      updateLiveUI();
+    });
+  }
 
   function renderTranscript(): void {
     const items = [...liveTranscript];
@@ -349,7 +457,7 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
       .join("");
     const rejections =
       r.rejection_reasons.length > 0
-        ? `<p class="muted"><strong>Deterministic guardrails:</strong> ${escapeHtml(r.rejection_reasons.join(" · "))}</p>`
+        ? `<p class="muted"><strong>Guardrails:</strong> ${escapeHtml(r.rejection_reasons.join(" · "))}</p>`
         : "";
     obsSlot.innerHTML = `
       <div class="obs-card ${cls}">
@@ -395,7 +503,7 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
     camPreview.hidden = !isActive || !optInCam.checked;
     camPlaceholder.hidden = isActive && optInCam.checked;
 
-    startLiveBtn.disabled = isActive || isBusy;
+    startLiveBtn.disabled = !sessionUnlocked || isActive || isBusy;
     checkFoldBtn.disabled = !isActive;
     pauseCamBtn.disabled = !isActive || !optInCam.checked;
     muteMicBtn.disabled = !isActive || !optInMic.checked;
@@ -577,7 +685,7 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
           ? `<div class="notice notice-warning mt-sm">
                <p><strong>Prerequisite not yet confirmed:</strong> ${escapeHtml(
                  ctx.missing_prerequisites
-                   .map((id) => actionById.get(id) ? resolveText(actionById.get(id)!.action_title, "en") : id)
+                   .map((id) => (actionById.get(id) ? resolveText(actionById.get(id)!.action_title, "en") : id))
                    .join(", "),
                )}</p>
              </div>`
@@ -677,11 +785,9 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
   }
 
   startLiveBtn.addEventListener("click", async () => {
-    const token = ownerTokenInput.value.trim();
-    if (!token) {
+    if (!sessionUnlocked) {
       liveStatus = "error";
-      liveStatusMessage =
-        "Owner authorization token is required to start Live coaching. Practice continues in deterministic mode.";
+      liveStatusMessage = "Unlock KnowRelay with your access code above to start Live coaching.";
       updateLiveUI();
       return;
     }
@@ -691,7 +797,6 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
         : "gemini-live-1";
     await adapter.start({
       packageView: view,
-      ownerToken: token,
       model,
       enableCamera: optInCam.checked,
       enableMicrophone: optInMic.checked,
@@ -758,4 +863,13 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
   renderTranscript();
   updateLiveUI();
   draw();
+
+  const auth = await checkOwnerSession();
+  authConfigured = auth.configured;
+  sessionUnlocked = auth.authenticated;
+  if (sessionUnlocked) {
+    liveStatusMessage = "KnowRelay access unlocked for this browser session. Click Start Live Coaching when ready.";
+  }
+  renderAccessBox();
+  updateLiveUI();
 }

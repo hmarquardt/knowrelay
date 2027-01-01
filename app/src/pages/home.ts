@@ -1,4 +1,4 @@
-import { renderFooter, renderHeader } from "../lib/brand";
+import { initChrome, renderFooter, renderHeader } from "../lib/brand";
 import { epistemicLabel } from "../lib/format";
 
 export function renderHome(root: HTMLElement): void {
@@ -37,8 +37,8 @@ export function renderHome(root: HTMLElement): void {
           <p class="eyebrow">Three-Act Demonstration</p>
           <h2 id="acts-heading">Preserving expertise across three divides</h2>
           <p class="lead">
-            Explore real Phase 1 local extractions using the exact same generalized pipeline across pottery,
-            horticulture, and origami. Start with any act below — no background in AI or procedural graphs required.
+            Explore extracted demonstrations across pottery, horticulture, and origami — all processed
+            through the same generalized pipeline. Start with any act below, no AI background required.
           </p>
 
           <div class="acts-grid">
@@ -83,17 +83,17 @@ export function renderHome(root: HTMLElement): void {
                 <p class="eyebrow">Act III · Across Experience Levels</p>
                 <h3>Hexagonal Origami Box</h3>
                 <p>
-                  A two-part English demonstration assembled into one shared procedure. Practice deterministically
-                  with synced clips, or opt into owner-gated Gemini Live coaching (local Phase 3 build; real
-                  novice outcome test pending).
+                  A two-part English demonstration assembled into one shared procedure. Practice with
+                  synced clips, or unlock optional owner-gated Gemini Live camera coaching (real novice
+                  outcome testing in progress).
                 </p>
                 <p class="act-meta">
                   Source: <strong>Slashme</strong> · CC BY-SA 3.0 · Multi-video (<span class="mono">Part 1 + Part 2</span>)
                 </p>
               </div>
               <div class="act-actions">
-                <a class="btn btn-primary" href="/learn/origami-p1-multivideo/">Try Practice Mode</a>
-                <a class="btn" href="/explore/origami-p1-multivideo/">Inspect Evidence</a>
+                <a class="btn btn-primary" href="/learn/origami-p3-part1-full/">Try Practice Mode</a>
+                <a class="btn" href="/explore/origami-p3-part1-full/">Inspect Evidence</a>
               </div>
             </article>
           </div>
@@ -139,4 +139,5 @@ export function renderHome(root: HTMLElement): void {
     </main>
     ${renderFooter()}
   `;
+  initChrome(root, "/");
 }
