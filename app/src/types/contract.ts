@@ -55,6 +55,54 @@ export interface EvidenceTranslationEntry {
   provenance?: TranslationProvenance | null;
 }
 
+export type TranscriptIntelligibility = "clear" | "partial" | "unintelligible";
+
+export interface TranscriptTranslationEntry {
+  language: string;
+  text?: string | null;
+  provenance: TranslationProvenance;
+}
+
+export interface TranscriptInferenceRun {
+  model_id: string;
+  prompt_version: string;
+  created_at: string;
+  input_tokens: number;
+  output_tokens: number;
+  thinking_tokens: number;
+  estimated_cost_usd: number;
+  latency_ms: number;
+}
+
+export interface TranscriptTranslationRun {
+  language: string;
+  inference: TranscriptInferenceRun;
+}
+
+export interface TranscriptSegment {
+  segment_id: string;
+  media_id: string;
+  start_ms: number;
+  end_ms: number;
+  speaker_label?: string | null;
+  intelligibility: TranscriptIntelligibility;
+  source_text?: string | null;
+  note?: string | null;
+  translations: Record<string, TranscriptTranslationEntry>;
+}
+
+export interface TranscriptArtifact {
+  artifact_version: "1.0.0";
+  media_id: string;
+  source_language: string;
+  available_languages: string[];
+  speech_present: boolean;
+  coverage_notes?: string | null;
+  segments: TranscriptSegment[];
+  transcription: TranscriptInferenceRun;
+  translation_runs: TranscriptTranslationRun[];
+}
+
 export interface SourceMediaRecord {
   media_id: string;
   title: string;
@@ -248,6 +296,7 @@ export interface AppPackageView {
   quarantined_evidence: QuarantinedEvidenceRecord[];
   review_summary: ReviewStatusSummary;
   initial_coaching_state: CoachingSessionState;
+  transcript?: TranscriptArtifact | null;
 }
 
 export interface LibraryIndexEntry {

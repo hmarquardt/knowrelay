@@ -1501,6 +1501,277 @@
       "title": "TaskOverview",
       "type": "object"
     },
+    "TranscriptArtifact": {
+      "additionalProperties": false,
+      "description": "Complete timestamped transcript stored separately from procedural extraction.",
+      "properties": {
+        "artifact_version": {
+          "const": "1.0.0",
+          "default": "1.0.0",
+          "title": "Artifact Version",
+          "type": "string"
+        },
+        "available_languages": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Available Languages",
+          "type": "array"
+        },
+        "coverage_notes": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Coverage Notes"
+        },
+        "media_id": {
+          "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
+          "title": "Media Id",
+          "type": "string"
+        },
+        "segments": {
+          "items": {
+            "$ref": "#/$defs/TranscriptSegment"
+          },
+          "title": "Segments",
+          "type": "array"
+        },
+        "source_language": {
+          "minLength": 2,
+          "title": "Source Language",
+          "type": "string"
+        },
+        "speech_present": {
+          "title": "Speech Present",
+          "type": "boolean"
+        },
+        "transcription": {
+          "$ref": "#/$defs/TranscriptInferenceRun"
+        },
+        "translation_runs": {
+          "items": {
+            "$ref": "#/$defs/TranscriptTranslationRun"
+          },
+          "title": "Translation Runs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "media_id",
+        "source_language",
+        "available_languages",
+        "speech_present",
+        "transcription"
+      ],
+      "title": "TranscriptArtifact",
+      "type": "object"
+    },
+    "TranscriptInferenceRun": {
+      "additionalProperties": false,
+      "description": "Metered provenance for the dedicated transcription or transcript translation call.",
+      "properties": {
+        "created_at": {
+          "minLength": 1,
+          "title": "Created At",
+          "type": "string"
+        },
+        "estimated_cost_usd": {
+          "minimum": 0.0,
+          "title": "Estimated Cost Usd",
+          "type": "number"
+        },
+        "input_tokens": {
+          "minimum": 0,
+          "title": "Input Tokens",
+          "type": "integer"
+        },
+        "latency_ms": {
+          "minimum": 0,
+          "title": "Latency Ms",
+          "type": "integer"
+        },
+        "model_id": {
+          "minLength": 1,
+          "title": "Model Id",
+          "type": "string"
+        },
+        "output_tokens": {
+          "minimum": 0,
+          "title": "Output Tokens",
+          "type": "integer"
+        },
+        "prompt_version": {
+          "minLength": 1,
+          "title": "Prompt Version",
+          "type": "string"
+        },
+        "thinking_tokens": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Thinking Tokens",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "model_id",
+        "prompt_version",
+        "created_at",
+        "input_tokens",
+        "output_tokens",
+        "estimated_cost_usd",
+        "latency_ms"
+      ],
+      "title": "TranscriptInferenceRun",
+      "type": "object"
+    },
+    "TranscriptSegment": {
+      "additionalProperties": false,
+      "description": "One timestamped transcript segment from the dedicated transcription pass.",
+      "properties": {
+        "end_ms": {
+          "minimum": 0,
+          "title": "End Ms",
+          "type": "integer"
+        },
+        "intelligibility": {
+          "default": "clear",
+          "enum": [
+            "clear",
+            "partial",
+            "unintelligible"
+          ],
+          "title": "Intelligibility",
+          "type": "string"
+        },
+        "media_id": {
+          "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
+          "title": "Media Id",
+          "type": "string"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        },
+        "segment_id": {
+          "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
+          "title": "Segment Id",
+          "type": "string"
+        },
+        "source_text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Verbatim source-language speech; null when marked unintelligible.",
+          "title": "Source Text"
+        },
+        "speaker_label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Speaker Label"
+        },
+        "start_ms": {
+          "minimum": 0,
+          "title": "Start Ms",
+          "type": "integer"
+        },
+        "translations": {
+          "additionalProperties": {
+            "$ref": "#/$defs/TranscriptTranslation"
+          },
+          "title": "Translations",
+          "type": "object"
+        }
+      },
+      "required": [
+        "segment_id",
+        "media_id",
+        "start_ms",
+        "end_ms"
+      ],
+      "title": "TranscriptSegment",
+      "type": "object"
+    },
+    "TranscriptTranslation": {
+      "additionalProperties": false,
+      "description": "Faithful translation of one transcript segment; never includes invented words.",
+      "properties": {
+        "language": {
+          "description": "Target BCP-47 language tag.",
+          "minLength": 2,
+          "title": "Language",
+          "type": "string"
+        },
+        "provenance": {
+          "$ref": "#/$defs/TranslationProvenance"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Faithfully translated speech; null when the source segment is unintelligible.",
+          "title": "Text"
+        }
+      },
+      "required": [
+        "language",
+        "provenance"
+      ],
+      "title": "TranscriptTranslation",
+      "type": "object"
+    },
+    "TranscriptTranslationRun": {
+      "additionalProperties": false,
+      "properties": {
+        "inference": {
+          "$ref": "#/$defs/TranscriptInferenceRun"
+        },
+        "language": {
+          "minLength": 2,
+          "title": "Language",
+          "type": "string"
+        }
+      },
+      "required": [
+        "language",
+        "inference"
+      ],
+      "title": "TranscriptTranslationRun",
+      "type": "object"
+    },
     "TranslationEntry": {
       "additionalProperties": false,
       "properties": {
@@ -1819,6 +2090,18 @@
       },
       "title": "Terminology",
       "type": "array"
+    },
+    "transcript": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TranscriptArtifact"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Optional dedicated full transcript artifact (backwards compatible)."
     },
     "uncertainties": {
       "items": {

@@ -1409,6 +1409,17 @@ textarea {
   border-bottom: 0;
 }
 
+.full-transcript-list {
+  margin-top: 12px;
+}
+
+.transcript-segment-text {
+  margin-top: 8px;
+  font-size: 0.96rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
 .coach-question-form {
   display: flex;
   flex-wrap: wrap;

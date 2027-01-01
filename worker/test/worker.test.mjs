@@ -555,7 +555,21 @@ test("private user package isolation, explicit publish, progress sync, and owner
       visual_observation: "Hand forms a simple loop.",
     }],
   };
-  const fakeFetch = async (url) => {
+  const mockTranscript = {
+    source_language: "en",
+    speech_present: true,
+    coverage_notes: "Complete coverage.",
+    segments: [{
+      segment_id: "tseg_001",
+      start_time: "00:00",
+      end_time: "00:04",
+      speaker_label: "demonstrator",
+      intelligibility: "clear",
+      source_text: "Let's tie a simple loop.",
+      uncertainty_note: "",
+    }],
+  };
+  const fakeFetch = async (url, init) => {
     const u = String(url);
     if (u.includes("/upload/v1beta/files")) {
       return new Response("{}", { status: 200, headers: { "X-Goog-Upload-URL": "https://generativelanguage.googleapis.com/upload/s1" } });
@@ -564,8 +578,15 @@ test("private user package isolation, explicit publish, progress sync, and owner
       return new Response(JSON.stringify({ file: { name: "files/f1", uri: "https://files.stub/f1", state: "ACTIVE" } }), { status: 200 });
     }
     if (u.includes(":generateContent")) {
+      const body = JSON.parse(String(init?.body || "{}"));
+      const prompt = (body.contents?.[0]?.parts || [])
+        .map((p) => (typeof p.text === "string" ? p.text : ""))
+        .join("\n");
+      const payload = prompt.includes("dedicated full-transcript transcription pass")
+        ? mockTranscript
+        : mockDraft;
       return new Response(JSON.stringify({
-        candidates: [{ content: { parts: [{ text: JSON.stringify(mockDraft) }] }, finishReason: "STOP" }],
+        candidates: [{ content: { parts: [{ text: JSON.stringify(payload) }] }, finishReason: "STOP" }],
         usageMetadata: { promptTokenCount: 2000, candidatesTokenCount: 500, thoughtsTokenCount: 0 },
       }), { status: 200 });
     }
@@ -608,6 +629,10 @@ test("private user package isolation, explicit publish, progress sync, and owner
   await handleFetch(new Request(`${ORIGIN}/api/create/jobs/${job.job_id}/gemini-upload`, { method: "POST", headers: aHdr }), env, fakeFetch);
   const extRes = await handleFetch(new Request(`${ORIGIN}/api/create/jobs/${job.job_id}/extract`, { method: "POST", headers: aHdr }), env, fakeFetch);
   assert.equal(extRes.status, 200);
+  const aliceView = await (await handleFetch(new Request(`${ORIGIN}/api/create/jobs/${job.job_id}/view`, { headers: { Cookie: cookieA } }), env)).json();
+  assert.equal(aliceView.view.transcript.segments.length, 1);
+  assert.equal(aliceView.view.transcript.segments[0].source_text, "Let's tie a simple loop.");
+  assert.ok(await env.MEDIA_BUCKET.get(`drafts/${job.job_id}/transcript.json`));
 
   // Bob cannot view Alice's draft (404)
   const bobDraft = await handleFetch(
@@ -1466,6 +1491,9 @@ test("extraction reserves upfront budget and accounts paid literal evidence tran
   const estJson = await estRes.json();
   assert.equal(estJson.estimate.evidence_translation_languages_count, 1);
   assert.ok(estJson.estimate.evidence_translation_cost_usd > 0);
+  assert.ok(estJson.estimate.transcription_cost_usd > 0);
+  assert.equal(estJson.estimate.transcript_translation_languages_count, 1);
+  assert.ok(estJson.estimate.transcript_translation_cost_usd > 0);
 
   const createRes = await handleFetch(
     new Request(`${ORIGIN}/api/create/jobs`, {
@@ -1529,7 +1557,34 @@ test("extraction reserves upfront budget and accounts paid literal evidence tran
     terminology: [],
     uncertainties: [],
   };
+  const mockTranscript = {
+    source_language: "pt-BR",
+    speech_present: true,
+    coverage_notes: "Complete coverage.",
+    segments: [
+      {
+        segment_id: "tseg_001",
+        start_time: "00:00",
+        end_time: "00:06",
+        speaker_label: "demonstrator",
+        intelligibility: "clear",
+        source_text: "Olá, hoje vou mostrar a enxertia.",
+        uncertainty_note: "",
+      },
+      {
+        segment_id: "tseg_002",
+        start_time: "00:10",
+        end_time: "00:15",
+        speaker_label: "demonstrator",
+        intelligibility: "unintelligible",
+        source_text: "",
+        uncertainty_note: "Audio obscured by wind.",
+      },
+    ],
+  };
   let translationCalls = 0;
+  let transcriptTranslationCalls = 0;
+  let transcriptionCalls = 0;
   let mainCalls = 0;
   const fakeFetch = async (url, init) => {
     const u = String(url);
@@ -1552,6 +1607,29 @@ test("extraction reserves upfront budget and accounts paid literal evidence tran
       const prompt = (body.contents?.[0]?.parts || [])
         .map((p) => (typeof p.text === "string" ? p.text : ""))
         .join("\n");
+      if (prompt.includes("dedicated full-transcript transcription pass")) {
+        transcriptionCalls += 1;
+        return new Response(JSON.stringify({
+          candidates: [{ content: { parts: [{ text: JSON.stringify(mockTranscript) }] }, finishReason: "STOP" }],
+          usageMetadata: { promptTokenCount: 500, candidatesTokenCount: 100, thoughtsTokenCount: 0 },
+        }), { status: 200 });
+      }
+      if (prompt.includes("complete timestamped transcript segment by segment")) {
+        transcriptTranslationCalls += 1;
+        return new Response(JSON.stringify({
+          candidates: [{
+            content: {
+              parts: [{
+                text: JSON.stringify({
+                  items: [{ id: "tseg_001", translated_text: "Hello, today I will show grafting." }],
+                }),
+              }],
+            },
+            finishReason: "STOP",
+          }],
+          usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 50, thoughtsTokenCount: 0 },
+        }), { status: 200 });
+      }
       const isTranslation = prompt.includes("procedural_interpretation");
       if (isTranslation) {
         translationCalls += 1;
@@ -1651,12 +1729,38 @@ test("extraction reserves upfront budget and accounts paid literal evidence tran
   const extJson = JSON.parse(extText);
   assert.equal(mainCalls, 1);
   assert.equal(translationCalls, 1);
-  assert.equal(extJson.usage.input_tokens, 1300);
-  assert.equal(extJson.usage.output_tokens, 600);
+  assert.equal(transcriptionCalls, 1);
+  assert.equal(mainCalls, 1);
+  assert.equal(translationCalls, 1);
+  assert.equal(transcriptTranslationCalls, 1);
+  assert.equal(extJson.usage.input_tokens, 1950);
+  assert.equal(extJson.usage.output_tokens, 750);
   assert.equal(extJson.usage.thinking_tokens, 50);
-  assert.ok(extJson.usage.conservative_cost_usd > 0.00525);
+  assert.ok(extJson.usage.conservative_cost_usd > 0.008);
   assert.equal(extJson.job.actual_cost_usd, extJson.usage.conservative_cost_usd);
   assert.equal(extJson.job.translation_warnings, undefined);
+  assert.equal(extJson.counts.transcript_segments, 2);
+
+  const draftViewRes = await handleFetch(
+    new Request(`${ORIGIN}/api/create/jobs/${job.job_id}/view`, { headers: { Cookie: cookie } }),
+    env,
+  );
+  assert.equal(draftViewRes.status, 200);
+  const draftView = await draftViewRes.json();
+  const transcript = draftView.view.transcript;
+  assert.equal(transcript.source_language, "pt-BR");
+  assert.equal(transcript.segments.length, 2);
+  assert.equal(transcript.segments[0].translations.en.text, "Hello, today I will show grafting.");
+  assert.equal(transcript.segments[1].intelligibility, "unintelligible");
+  assert.equal(transcript.segments[1].source_text, null);
+  assert.equal(transcript.segments[1].translations.en, undefined);
+  const draftPackage = JSON.parse(await (await env.MEDIA_BUCKET.get(`drafts/${job.job_id}/package.json`)).text());
+  assert.equal(draftPackage.transcript.source_language, "pt-BR");
+  assert.ok(draftPackage.available_languages.includes("pt-BR"));
+  assert.ok(draftPackage.available_languages.includes("en"));
+  const transcriptArtifact = JSON.parse(await (await env.MEDIA_BUCKET.get(`drafts/${job.job_id}/transcript.json`)).text());
+  assert.equal(transcriptArtifact.translation_runs[0].language, "en");
+  assert.ok(transcriptArtifact.translation_runs[0].inference.estimated_cost_usd > 0);
 
   const reservation = await env.DB.prepare(
     "SELECT reserved_micros, actual_micros, status FROM reservations WHERE package_id = ?",
@@ -1671,8 +1775,8 @@ test("extraction reserves upfront budget and accounts paid literal evidence tran
   )
     .bind(job.package_id)
     .first();
-  assert.equal(ledger.input_tokens, 1300);
-  assert.equal(ledger.output_tokens, 600);
+  assert.equal(ledger.input_tokens, 1950);
+  assert.equal(ledger.output_tokens, 750);
   assert.equal(ledger.thinking_tokens, 50);
   assert.equal(ledger.cost_micros, reservation.actual_micros);
 

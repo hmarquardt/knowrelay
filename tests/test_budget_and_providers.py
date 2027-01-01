@@ -81,3 +81,25 @@ def test_credential_readiness_never_exposes_values(monkeypatch: pytest.MonkeyPat
 def test_provider_live_capabilities() -> None:
     assert GeminiDirectProvider().supports_live_sessions().supported is True
     assert OpenRouterProvider().supports_live_sessions().supported is False
+
+
+def test_budget_includes_dedicated_transcription_and_transcript_translation() -> None:
+    without_transcript = estimate_video_extraction_cost(
+        duration_seconds=99.013,
+        model_id="gemini-3.8-flash",
+        media_resolution="high",
+        fps=1.0,
+        include_transcript=False,
+    )
+    with_transcript = estimate_video_extraction_cost(
+        duration_seconds=99.013,
+        model_id="gemini-3.8-flash",
+        media_resolution="high",
+        fps=1.0,
+        include_transcript=True,
+        transcript_translation_languages_count=1,
+    )
+    assert with_transcript.transcription_cost_usd > 0
+    assert with_transcript.transcript_translation_languages_count == 1
+    assert with_transcript.transcript_translation_cost_usd > 0
+    assert with_transcript.total_estimated_cost_usd > without_transcript.total_estimated_cost_usd

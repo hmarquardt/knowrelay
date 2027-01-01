@@ -33,11 +33,26 @@ export interface CostEstimateResult {
   evidence_translation_languages_count: number;
   evidence_translation_expected_items: number;
   evidence_translation_cost_usd: number;
+  transcription_cost_usd: number;
+  transcript_translation_languages_count: number;
+  transcript_translation_cost_usd: number;
   total_estimated_cost_usd: number;
   pricing_note: string;
 }
 
 export const EXTRA_LANGUAGE_ESTIMATE_USD = 0.008;
+
+// Dedicated full-transcript pass (audio-focused, low visual sampling).
+export const TRANSCRIPTION_FPS = 0.5;
+export const TRANSCRIPTION_PROMPT_TOKENS = 3500;
+export const TRANSCRIPTION_MIN_OUTPUT_TOKENS = 4096;
+export const TRANSCRIPTION_OUTPUT_TOKENS_PER_SECOND = 24;
+export const TRANSCRIPTION_MAX_OUTPUT_TOKENS = 16384;
+export const TRANSCRIPT_TRANSLATION_BASE_INPUT_TOKENS = 800;
+export const TRANSCRIPT_TRANSLATION_INPUT_TOKENS_PER_SECOND = 12;
+export const TRANSCRIPT_TRANSLATION_BASE_OUTPUT_TOKENS = 2048;
+export const TRANSCRIPT_TRANSLATION_OUTPUT_TOKENS_PER_SECOND = 20;
+export const TRANSCRIPT_TRANSLATION_MAX_OUTPUT_TOKENS = 16384;
 
 // Conservative text-call allowances for structured translation requests.
 // Reserved before each paid call so literal evidence translation can never be
@@ -78,6 +93,59 @@ export function estimateStructuralTranslationCallUsd(modelId: ExtractionModelId)
 export function evidenceTranslationOutputTokens(itemCount: number): number {
   return Math.min(16384, EVIDENCE_TRANSLATION_BASE_OUTPUT_TOKENS +
     Math.max(1, Math.floor(itemCount)) * EVIDENCE_TRANSLATION_OUTPUT_TOKENS_PER_ITEM);
+}
+
+export function transcriptOutputTokens(durationSeconds: number): number {
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return TRANSCRIPTION_MIN_OUTPUT_TOKENS;
+  return Math.min(
+    TRANSCRIPTION_MAX_OUTPUT_TOKENS,
+    Math.max(
+      TRANSCRIPTION_MIN_OUTPUT_TOKENS,
+      Math.ceil(durationSeconds * TRANSCRIPTION_OUTPUT_TOKENS_PER_SECOND),
+    ),
+  );
+}
+
+export function transcriptTranslationInputTokens(durationSeconds: number): number {
+  return TRANSCRIPT_TRANSLATION_BASE_INPUT_TOKENS +
+    Math.ceil(Math.max(0, durationSeconds) * TRANSCRIPT_TRANSLATION_INPUT_TOKENS_PER_SECOND);
+}
+
+export function transcriptTranslationOutputTokens(durationSeconds: number): number {
+  return Math.min(
+    TRANSCRIPT_TRANSLATION_MAX_OUTPUT_TOKENS,
+    Math.max(
+      TRANSCRIPT_TRANSLATION_BASE_OUTPUT_TOKENS,
+      Math.ceil(Math.max(0, durationSeconds) * TRANSCRIPT_TRANSLATION_OUTPUT_TOKENS_PER_SECOND),
+    ),
+  );
+}
+
+export function estimateTranscriptionCallUsd(
+  modelId: ExtractionModelId,
+  durationSeconds: number,
+  includeAudio = true,
+): number {
+  if (!includeAudio || !(durationSeconds > 0)) return 0;
+  const frameTokens = Math.ceil(durationSeconds * TRANSCRIPTION_FPS) *
+    EXTRACTION_SPEC.tokens_per_frame_low;
+  const audioTokens = Math.ceil(durationSeconds * EXTRACTION_SPEC.audio_tokens_per_second);
+  return textCallCostUsd(
+    modelId,
+    frameTokens + audioTokens + TRANSCRIPTION_PROMPT_TOKENS,
+    transcriptOutputTokens(durationSeconds),
+  );
+}
+
+export function estimateTranscriptTranslationCallUsd(
+  modelId: ExtractionModelId,
+  durationSeconds: number,
+): number {
+  return textCallCostUsd(
+    modelId,
+    transcriptTranslationInputTokens(durationSeconds),
+    transcriptTranslationOutputTokens(durationSeconds),
+  );
 }
 
 export function estimateEvidenceTranslationCallUsd(
@@ -127,6 +195,8 @@ export function estimateVideoExtractionCost(params: {
   extraTargetLanguagesCount?: number;
   evidenceTranslationLanguagesCount?: number;
   expectedEvidenceCount?: number;
+  includeTranscript?: boolean;
+  transcriptTranslationLanguagesCount?: number;
 }): CostEstimateResult {
   const {
     durationSeconds,
@@ -139,6 +209,7 @@ export function estimateVideoExtractionCost(params: {
     extraTargetLanguagesCount = 0,
     evidenceTranslationLanguagesCount = 0,
     expectedEvidenceCount = estimateExpectedEvidenceCount(durationSeconds),
+    includeTranscript = true,
   } = params;
   if (!(durationSeconds > 0)) {
     throw new Error("duration_seconds must be positive.");
@@ -171,8 +242,23 @@ export function estimateVideoExtractionCost(params: {
   const evidenceTranslationUsd = round6(
     evidenceTranslationCount * estimateEvidenceTranslationCallUsd(modelId, evidenceItems),
   );
-  const extraTranslationUsd = round6(structuralTranslationUsd + evidenceTranslationUsd);
-  const totalUsd = round6(inputCostUsd + outputCostUsd + extraTranslationUsd);
+  const transcriptionUsd = includeTranscript
+    ? estimateTranscriptionCallUsd(modelId, durationSeconds, includeAudio)
+    : 0;
+  const transcriptTranslationCountRaw = params.transcriptTranslationLanguagesCount ??
+    evidenceTranslationCount;
+  const transcriptTranslationCount = includeTranscript && includeAudio
+    ? Math.max(0, Math.floor(transcriptTranslationCountRaw))
+    : 0;
+  const transcriptTranslationUsd = round6(
+    transcriptTranslationCount * estimateTranscriptTranslationCallUsd(modelId, durationSeconds),
+  );
+  const extraTranslationUsd = round6(
+    structuralTranslationUsd + evidenceTranslationUsd + transcriptTranslationUsd,
+  );
+  const totalUsd = round6(
+    inputCostUsd + outputCostUsd + extraTranslationUsd + transcriptionUsd,
+  );
 
   return {
     model_id: modelId,
@@ -192,6 +278,9 @@ export function estimateVideoExtractionCost(params: {
     evidence_translation_languages_count: evidenceTranslationCount,
     evidence_translation_expected_items: evidenceItems,
     evidence_translation_cost_usd: evidenceTranslationUsd,
+    transcription_cost_usd: transcriptionUsd,
+    transcript_translation_languages_count: transcriptTranslationCount,
+    transcript_translation_cost_usd: transcriptTranslationUsd,
     total_estimated_cost_usd: totalUsd,
     pricing_note: rate.pricing_note,
   };
@@ -1154,6 +1243,7 @@ export function buildAppPackageViewFromPackage(
       checkpoints,
       open_uncertainty_ids: unresolvedUncIds,
     },
+    transcript: pkg.transcript ?? null,
   };
 
   const libraryEntry: Record<string, unknown> = {
@@ -1170,6 +1260,12 @@ export function buildAppPackageViewFromPackage(
     conflict_count: unresolvedConfCount,
     review_status: reviewRecord.status || "unreviewed",
     claim_epistemic_counts: claimCounts,
+    ...(pkg.transcript
+      ? {
+          transcript_segment_count: (((pkg.transcript as Record<string, unknown>).segments || []) as unknown[])
+            .length,
+        }
+      : {}),
   };
 
   return { appPackageView, libraryEntry };

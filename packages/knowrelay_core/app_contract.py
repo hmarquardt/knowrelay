@@ -26,6 +26,7 @@ from knowrelay_core.models import (
     ReviewStatus,
     SafetyNote,
     SourceMediaRecord,
+    TranscriptArtifact,
     UncertaintyItem,
 )
 from knowrelay_core.timestamps import format_ms_to_mmss
@@ -141,6 +142,10 @@ class AppPackageView(_StrictModel):
     quarantined_evidence: list[QuarantinedEvidenceRecord] = Field(default_factory=list)
     review_summary: ReviewStatusSummary
     initial_coaching_state: CoachingSessionState
+    transcript: TranscriptArtifact | None = Field(
+        default=None,
+        description="Optional dedicated full transcript artifact (backwards compatible).",
+    )
 
 
 _LANG_LABELS = {
@@ -312,4 +317,5 @@ def build_app_package_view(pkg: KnowledgePackage) -> AppPackageView:
         quarantined_evidence=pkg.quarantined_evidence,
         review_summary=review_summary,
         initial_coaching_state=coaching_state,
+        transcript=pkg.transcript,
     )

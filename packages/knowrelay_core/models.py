@@ -158,6 +158,126 @@ class EvidenceTranslation(_StrictModel):
     provenance: TranslationProvenance | None = None
 
 
+class TranscriptTranslation(_StrictModel):
+    """Faithful translation of one transcript segment; never includes invented words."""
+
+    language: str = Field(min_length=2, description="Target BCP-47 language tag.")
+    text: str | None = Field(
+        default=None,
+        description="Faithfully translated speech; null when the source segment is unintelligible.",
+    )
+    provenance: TranslationProvenance
+
+
+class TranscriptSegment(_StrictModel):
+    """One timestamped transcript segment from the dedicated transcription pass."""
+
+    segment_id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{1,63}$")
+    media_id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{1,63}$")
+    start_ms: int = Field(ge=0)
+    end_ms: int = Field(ge=0)
+    speaker_label: str | None = None
+    intelligibility: Literal["clear", "partial", "unintelligible"] = "clear"
+    source_text: str | None = Field(
+        default=None,
+        description="Verbatim source-language speech; null when marked unintelligible.",
+    )
+    note: str | None = None
+    translations: dict[str, TranscriptTranslation] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_segment(self) -> TranscriptSegment:
+        if self.end_ms < self.start_ms:
+            raise ValueError(
+                f"Transcript segment '{self.segment_id}': end_ms ({self.end_ms}) < start_ms "
+                f"({self.start_ms})."
+            )
+        if self.intelligibility == "unintelligible":
+            if self.source_text:
+                raise ValueError(
+                    f"Transcript segment '{self.segment_id}' is unintelligible and must not "
+                    "contain invented words."
+                )
+        elif not (self.source_text and self.source_text.strip()):
+            raise ValueError(
+                f"Transcript segment '{self.segment_id}' requires source_text unless marked "
+                "unintelligible."
+            )
+        for lang_key, entry in self.translations.items():
+            if lang_key != entry.language:
+                raise ValueError(
+                    f"Transcript segment '{self.segment_id}' translation key '{lang_key}' does "
+                    f"not match entry.language '{entry.language}'."
+                )
+        return self
+
+
+class TranscriptInferenceRun(_StrictModel):
+    """Metered provenance for the dedicated transcription or transcript translation call."""
+
+    model_id: str = Field(min_length=1)
+    prompt_version: str = Field(min_length=1)
+    created_at: str = Field(min_length=1)
+    input_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=0)
+    thinking_tokens: int = Field(default=0, ge=0)
+    estimated_cost_usd: float = Field(ge=0.0)
+    latency_ms: int = Field(ge=0)
+
+
+class TranscriptTranslationRun(_StrictModel):
+    language: str = Field(min_length=2)
+    inference: TranscriptInferenceRun
+
+
+class TranscriptArtifact(_StrictModel):
+    """Complete timestamped transcript stored separately from procedural extraction."""
+
+    artifact_version: Literal["1.0.0"] = "1.0.0"
+    media_id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{1,63}$")
+    source_language: str = Field(min_length=2)
+    available_languages: list[str] = Field(min_length=1)
+    speech_present: bool
+    coverage_notes: str | None = None
+    segments: list[TranscriptSegment] = Field(default_factory=list)
+    transcription: TranscriptInferenceRun
+    translation_runs: list[TranscriptTranslationRun] = Field(default_factory=list)
+
+    @field_validator("available_languages")
+    @classmethod
+    def ensure_unique_transcript_languages(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("Transcript available_languages must not contain duplicates.")
+        return value
+
+    @model_validator(mode="after")
+    def validate_transcript_artifact(self) -> TranscriptArtifact:
+        if self.source_language not in self.available_languages:
+            raise ValueError("Transcript source_language must be included in available_languages.")
+        seen: set[str] = set()
+        for segment in self.segments:
+            if segment.segment_id in seen:
+                raise ValueError(f"Duplicate transcript segment_id: '{segment.segment_id}'.")
+            seen.add(segment.segment_id)
+            for lang in segment.translations:
+                if lang not in self.available_languages:
+                    raise ValueError(
+                        f"Transcript segment '{segment.segment_id}' language '{lang}' is not in "
+                        "available_languages."
+                    )
+        seen_runs: set[str] = set()
+        for run in self.translation_runs:
+            if run.language in seen_runs:
+                raise ValueError(f"Duplicate transcript translation run for '{run.language}'.")
+            seen_runs.add(run.language)
+            if run.language not in self.available_languages:
+                raise ValueError(
+                    f"Transcript translation run language '{run.language}' is not in "
+                    "available_languages."
+                )
+        return self
+
+
 class SourceMediaRecord(_StrictModel):
     media_id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{1,63}$")
     title: str = Field(min_length=1)
@@ -491,6 +611,10 @@ class KnowledgePackage(_StrictModel):
     assembly_metadata: AssemblyMetadata | None = None
     human_review: HumanReviewRecord = Field(default_factory=HumanReviewRecord)
     inference_provenance: list[InferenceRunProvenance] = Field(default_factory=list)
+    transcript: TranscriptArtifact | None = Field(
+        default=None,
+        description="Optional dedicated full transcript artifact (backwards compatible).",
+    )
 
     @field_validator("available_languages")
     @classmethod
@@ -516,6 +640,28 @@ class KnowledgePackage(_StrictModel):
             [u.uncertainty_id for u in self.uncertainties], "uncertainty_id"
         )
         term_ids = _ensure_unique_ids([t.term_id for t in self.terminology], "term_id")
+        if self.transcript is not None:
+            if self.transcript.media_id not in media_by_id:
+                raise ValueError(
+                    f"Transcript references unknown media_id '{self.transcript.media_id}'."
+                )
+            if self.transcript.source_language not in self.available_languages:
+                raise ValueError(
+                    "Transcript source_language must be included in package available_languages."
+                )
+            for seg in self.transcript.segments:
+                if seg.media_id not in media_by_id:
+                    raise ValueError(
+                        f"Transcript segment '{seg.segment_id}' references unknown media_id "
+                        f"'{seg.media_id}'."
+                    )
+                max_ms = int(media_by_id[seg.media_id].duration_seconds * 1000) + 500
+                if seg.end_ms > max_ms:
+                    raise ValueError(
+                        f"Transcript segment '{seg.segment_id}' end_ms ({seg.end_ms}) exceeds "
+                        f"duration of media '{seg.media_id}' "
+                        f"({max_ms} ms including 500ms tolerance)."
+                    )
         _ensure_unique_ids([c.conflict_id for c in self.conflicts], "conflict_id")
         _ensure_unique_ids(
             [s.safety_id for s in self.task.safety_considerations], "safety_id"

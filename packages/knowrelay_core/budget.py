@@ -132,6 +132,78 @@ TOKENS_PER_FRAME_HIGH = 258
 AUDIO_TOKENS_PER_SECOND = 32
 
 
+# Dedicated full-transcript pass (audio-focused, low visual sampling).
+TRANSCRIPTION_FPS = 0.5
+TRANSCRIPTION_PROMPT_TOKENS = 3500
+TRANSCRIPTION_MIN_OUTPUT_TOKENS = 4096
+TRANSCRIPTION_OUTPUT_TOKENS_PER_SECOND = 24
+TRANSCRIPTION_MAX_OUTPUT_TOKENS = 16384
+TRANSCRIPT_TRANSLATION_BASE_INPUT_TOKENS = 800
+TRANSCRIPT_TRANSLATION_INPUT_TOKENS_PER_SECOND = 12
+TRANSCRIPT_TRANSLATION_BASE_OUTPUT_TOKENS = 2048
+TRANSCRIPT_TRANSLATION_OUTPUT_TOKENS_PER_SECOND = 20
+TRANSCRIPT_TRANSLATION_MAX_OUTPUT_TOKENS = 16384
+
+
+def transcript_output_tokens(duration_seconds: float) -> int:
+    return min(
+        TRANSCRIPTION_MAX_OUTPUT_TOKENS,
+        max(
+            TRANSCRIPTION_MIN_OUTPUT_TOKENS,
+            math.ceil(duration_seconds * TRANSCRIPTION_OUTPUT_TOKENS_PER_SECOND),
+        ),
+    )
+
+
+def transcript_translation_input_tokens(duration_seconds: float) -> int:
+    return TRANSCRIPT_TRANSLATION_BASE_INPUT_TOKENS + math.ceil(
+        duration_seconds * TRANSCRIPT_TRANSLATION_INPUT_TOKENS_PER_SECOND
+    )
+
+
+def transcript_translation_output_tokens(duration_seconds: float) -> int:
+    return min(
+        TRANSCRIPT_TRANSLATION_MAX_OUTPUT_TOKENS,
+        max(
+            TRANSCRIPT_TRANSLATION_BASE_OUTPUT_TOKENS,
+            math.ceil(duration_seconds * TRANSCRIPT_TRANSLATION_OUTPUT_TOKENS_PER_SECOND),
+        ),
+    )
+
+
+def _text_call_cost_usd(model_id: str, input_tokens: int, output_tokens: int) -> float:
+    rate = MODEL_RATES_USD_PER_1M[model_id]
+    return round(
+        (input_tokens / 1_000_000) * rate.input_usd_per_1m
+        + (output_tokens / 1_000_000) * rate.output_usd_per_1m,
+        6,
+    )
+
+
+def estimate_transcription_call_usd(
+    model_id: str,
+    duration_seconds: float,
+    include_audio: bool = True,
+) -> float:
+    if not include_audio or duration_seconds <= 0:
+        return 0.0
+    frame_tokens = math.ceil(duration_seconds * TRANSCRIPTION_FPS) * TOKENS_PER_FRAME_LOW
+    audio_tokens = math.ceil(duration_seconds * AUDIO_TOKENS_PER_SECOND)
+    return _text_call_cost_usd(
+        model_id,
+        frame_tokens + audio_tokens + TRANSCRIPTION_PROMPT_TOKENS,
+        transcript_output_tokens(duration_seconds),
+    )
+
+
+def estimate_transcript_translation_call_usd(model_id: str, duration_seconds: float) -> float:
+    return _text_call_cost_usd(
+        model_id,
+        transcript_translation_input_tokens(duration_seconds),
+        transcript_translation_output_tokens(duration_seconds),
+    )
+
+
 @dataclass(frozen=True)
 class CostEstimate:
     model_id: str
@@ -145,6 +217,9 @@ class CostEstimate:
     expected_output_tokens: int
     input_cost_usd: float
     output_cost_usd: float
+    transcription_cost_usd: float
+    transcript_translation_languages_count: int
+    transcript_translation_cost_usd: float
     total_estimated_cost_usd: float
     pricing_note: str
 
@@ -160,6 +235,8 @@ def estimate_video_extraction_cost(
     include_audio: bool = True,
     prompt_tokens: int = 3000,
     expected_output_tokens: int = 8000,
+    include_transcript: bool = True,
+    transcript_translation_languages_count: int = 0,
 ) -> CostEstimate:
     if duration_seconds <= 0:
         raise ValueError("duration_seconds must be positive.")
@@ -181,7 +258,26 @@ def estimate_video_extraction_cost(
 
     input_cost_usd = (total_input_tokens / 1_000_000) * rate.input_usd_per_1m
     output_cost_usd = (expected_output_tokens / 1_000_000) * rate.output_usd_per_1m
-    total_estimated_cost_usd = round(input_cost_usd + output_cost_usd, 6)
+    transcription_cost_usd = (
+        estimate_transcription_call_usd(model_id, duration_seconds, include_audio)
+        if include_transcript
+        else 0.0
+    )
+    transcript_translation_count = max(
+        0, int(transcript_translation_languages_count)
+    ) if include_transcript and include_audio else 0
+    transcript_translation_cost_usd = round(
+        transcript_translation_count
+        * estimate_transcript_translation_call_usd(model_id, duration_seconds),
+        6,
+    )
+    total_estimated_cost_usd = round(
+        input_cost_usd
+        + output_cost_usd
+        + transcription_cost_usd
+        + transcript_translation_cost_usd,
+        6,
+    )
 
     return CostEstimate(
         model_id=model_id,
@@ -195,6 +291,9 @@ def estimate_video_extraction_cost(
         expected_output_tokens=expected_output_tokens,
         input_cost_usd=round(input_cost_usd, 6),
         output_cost_usd=round(output_cost_usd, 6),
+        transcription_cost_usd=transcription_cost_usd,
+        transcript_translation_languages_count=transcript_translation_count,
+        transcript_translation_cost_usd=transcript_translation_cost_usd,
         total_estimated_cost_usd=total_estimated_cost_usd,
         pricing_note=rate.pricing_note,
     )

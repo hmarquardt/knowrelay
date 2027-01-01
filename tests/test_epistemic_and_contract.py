@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 import jsonschema
+import pytest
 from knowrelay_core.app_contract import build_app_package_view
 from knowrelay_core.budget import BudgetLedger, summarize_project_ledgers
 from knowrelay_core.cache import ExtractionCache, compute_extraction_cache_key
@@ -23,6 +24,7 @@ from knowrelay_core.wire import (
     ExtractedTaskOverview,
     compile_draft_to_knowledge_package,
 )
+from pydantic import ValidationError
 
 from tests.test_knowledge_schema import make_synthetic_bilingual_package
 
@@ -232,3 +234,98 @@ def test_extraction_cache_and_separate_ledgers(tmp_path: Path) -> None:
     assert summary["phase0"]["conservative_spend_usd"] == 0.009
     assert summary["phase1"]["conservative_spend_usd"] == 0.018
     assert summary["project_total"]["conservative_spend_usd"] == 0.027
+
+
+def test_transcript_artifact_optional_schema_and_beyond_transcript_backcompat() -> None:
+    payload = make_synthetic_bilingual_package()
+    baseline = KnowledgePackage.model_validate(payload)
+    assert baseline.transcript is None
+    view_without = build_app_package_view(baseline)
+    assert view_without.transcript is None
+    assert len(view_without.evidence_explorer) == 2
+
+    payload["transcript"] = {
+        "artifact_version": "1.0.0",
+        "media_id": "enxertia_01",
+        "source_language": "pt-BR",
+        "available_languages": ["pt-BR", "en"],
+        "speech_present": True,
+        "coverage_notes": "Complete transcript fixture.",
+        "segments": [
+            {
+                "segment_id": "tseg_001",
+                "media_id": "enxertia_01",
+                "start_ms": 1000,
+                "end_ms": 6000,
+                "speaker_label": "demonstrator",
+                "intelligibility": "clear",
+                "source_text": "Olá, hoje vamos enxertar.",
+                "translations": {
+                    "en": {
+                        "language": "en",
+                        "text": "Hello, today we are going to graft.",
+                        "provenance": {
+                            "generator_type": "model",
+                            "model_id": "gemini-3.8-flash",
+                            "prompt_version": "transcript-translation-v1",
+                            "created_at": "2027-01-01T00:00:00Z",
+                            "review_status": "unreviewed",
+                        },
+                    }
+                },
+            },
+            {
+                "segment_id": "tseg_002",
+                "media_id": "enxertia_01",
+                "start_ms": 7000,
+                "end_ms": 9000,
+                "speaker_label": "demonstrator",
+                "intelligibility": "unintelligible",
+                "source_text": None,
+                "note": "Wind obscures speech; no words were inferred.",
+                "translations": {},
+            },
+        ],
+        "transcription": {
+            "model_id": "gemini-3.8-flash",
+            "prompt_version": "transcript-v1",
+            "created_at": "2027-01-01T00:00:00Z",
+            "input_tokens": 1000,
+            "output_tokens": 200,
+            "thinking_tokens": 0,
+            "estimated_cost_usd": 0.003,
+            "latency_ms": 1234,
+        },
+        "translation_runs": [
+            {
+                "language": "en",
+                "inference": {
+                    "model_id": "gemini-3.8-flash",
+                    "prompt_version": "transcript-translation-v1",
+                    "created_at": "2027-01-01T00:00:00Z",
+                    "input_tokens": 300,
+                    "output_tokens": 80,
+                    "thinking_tokens": 0,
+                    "estimated_cost_usd": 0.001,
+                    "latency_ms": 700,
+                },
+            }
+        ],
+    }
+    pkg = KnowledgePackage.model_validate(payload)
+    assert pkg.transcript is not None
+    assert len(pkg.transcript.segments) == 2
+    assert pkg.transcript.segments[1].source_text is None
+    assert pkg.transcript.segments[1].intelligibility == "unintelligible"
+
+    view = build_app_package_view(pkg)
+    assert view.transcript is not None
+    assert view.transcript.segments[0].translations["en"].text == (
+        "Hello, today we are going to graft."
+    )
+    schema = json.loads((ROOT / "schemas" / "app-contract.v1.schema.json").read_text())
+    jsonschema.validate(instance=view.model_dump(mode="json"), schema=schema)
+
+    payload["transcript"]["segments"][1]["source_text"] = "Invented words"
+    with pytest.raises(ValidationError):
+        KnowledgePackage.model_validate(payload)

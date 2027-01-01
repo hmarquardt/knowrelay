@@ -9,6 +9,10 @@ import {
 } from "../lib/format";
 import { extractPackageSlug } from "../lib/routing";
 import { extractTacitMoments } from "../lib/tacit";
+import {
+  resolveFullTranscriptText,
+  transcriptLanguageOptions,
+} from "../lib/fullTranscript";
 import { getSourceDisplay, getTranslation, packageTitleText, resolveText } from "../lib/text";
 import {
   isSameLanguage,
@@ -30,7 +34,7 @@ import type {
   ProcedureOutlineItem,
 } from "../types/contract";
 
-type StudioTab = "procedure" | "tacit" | "claims" | "evidence" | "glossary" | "uncertainty";
+type StudioTab = "procedure" | "transcript" | "tacit" | "claims" | "evidence" | "glossary" | "uncertainty";
 
 interface ExplorerState {
   activeLang: string;
@@ -49,6 +53,8 @@ interface ExplorerState {
   mediaUnavailable: boolean;
   /** Selected Beyond-the-transcript toggle language; null defaults to target language. */
   tacitTranscriptLang: string | null;
+  /** Selected Full Transcript language; null defaults to the active target language. */
+  transcriptLang: string | null;
 }
 
 interface DraftInfo {
@@ -265,7 +271,7 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
 
   const requestedTab = qs.get("tab")?.trim() as StudioTab | undefined;
   const savedVis = qs.get("vis");
-  const validTabs = new Set<StudioTab>(["procedure", "tacit", "claims", "evidence", "glossary", "uncertainty"]);
+  const validTabs = new Set<StudioTab>(["procedure", "transcript", "tacit", "claims", "evidence", "glossary", "uncertainty"]);
   const initialTab: StudioTab = requestedTab && validTabs.has(requestedTab) ? requestedTab : "procedure";
 
   const state: ExplorerState = {
@@ -284,6 +290,7 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
     claimFilter: "all",
     mediaUnavailable: false,
     tacitTranscriptLang: null,
+    transcriptLang: null,
   };
 
   titleEl.textContent = packageTitleText(view.title, "en");
@@ -327,6 +334,7 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
       ].join("");
 
   const tacitMoments = extractTacitMoments(view);
+  const transcriptSegments = view.transcript?.segments || [];
 
   const savedBannerHtml = justSaved
     ? `<div class="notice notice-success" role="status">
@@ -410,6 +418,7 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
     <div class="studio-tabs-strip">
       <div class="tab-bar" role="tablist" aria-label="Inspector sections">
         <button type="button" class="tab-btn" role="tab" id="tab-procedure" data-tab="procedure" aria-controls="panel-inspector">Procedure (${view.procedure_outline.length})</button>
+        <button type="button" class="tab-btn" role="tab" id="tab-transcript" data-tab="transcript" aria-controls="panel-inspector">Full Transcript (${transcriptSegments.length})</button>
         <button type="button" class="tab-btn" role="tab" id="tab-tacit" data-tab="tacit" aria-controls="panel-inspector">Beyond the transcript (${tacitMoments.length})</button>
         <button type="button" class="tab-btn" role="tab" id="tab-claims" data-tab="claims" aria-controls="panel-inspector">Claims (${view.procedure_outline.reduce((n, a) => n + a.claims.length, 0)})</button>
         <button type="button" class="tab-btn" role="tab" id="tab-evidence" data-tab="evidence" aria-controls="panel-inspector">Evidence (${view.evidence_explorer.length})</button>
@@ -786,6 +795,28 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
         card.removeAttribute("aria-current");
       }
     });
+
+    if (state.activeTab === "transcript") {
+      panelEl.querySelectorAll<HTMLElement>(".transcript-segment[data-transcript-segment-id]").forEach((row) => {
+        const segmentId = row.dataset.transcriptSegmentId || "";
+        const segment = transcriptSegments.find((item) => item.segment_id === segmentId);
+        if (!segment) return;
+        const isLive =
+          segment.media_id === state.activeMediaId &&
+          currentMs >= segment.start_ms &&
+          currentMs <= segment.end_ms;
+        const isPrimarySegment = isLive && !primaryCard;
+        row.classList.toggle("is-playback-active", isLive);
+        row.classList.toggle("is-playback-primary", isPrimarySegment);
+        if (isPrimarySegment) {
+          row.setAttribute("aria-current", "step");
+          primaryCard = row;
+          primaryKey = `transcript:${segment.segment_id}`;
+        } else {
+          row.removeAttribute("aria-current");
+        }
+      });
+    }
 
     updateActiveCueBox(currentMs);
 
@@ -1297,6 +1328,95 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
     }
   }
 
+  function renderFullTranscriptTab(): string {
+    const transcript = view.transcript;
+    if (!transcript) {
+      return `
+        <div class="notice">
+          <p><strong>Full transcript unavailable for this package.</strong> This package predates the dedicated full-transcript artifact. Procedure steps, evidence excerpts, and Beyond the transcript remain fully available.</p>
+        </div>`;
+    }
+    const sourceLang = transcript.source_language || resolveSourceLanguage(view);
+    const sourceLabel = languageDisplayName(sourceLang, view);
+    const preferredTarget = resolveTargetLanguage(view, state.activeLang);
+    const options = transcriptLanguageOptions(sourceLang, transcript.available_languages);
+    if (
+      !state.transcriptLang ||
+      !options.some((option) => isSameLanguage(option.code, state.transcriptLang!))
+    ) {
+      state.transcriptLang =
+        options.find((option) => isSameLanguage(option.code, preferredTarget))?.code ||
+        sourceLang;
+    }
+    const activeLang = state.transcriptLang;
+    const activeLabel = languageDisplayName(activeLang, view);
+    const transcription = transcript.transcription;
+    const unintelligibleCount = transcript.segments.filter(
+      (segment) => segment.intelligibility === "unintelligible",
+    ).length;
+    const coverageNotes = transcript.coverage_notes
+      ? `<p class="muted">${escapeHtml(transcript.coverage_notes)}</p>`
+      : "";
+    const languageToggle =
+      options.length > 1
+        ? `<div class="tacit-language-toolbar">
+             <span class="tacit-language-label" id="full-transcript-language-label">Transcript language</span>
+             <div class="transcript-language-toggle" id="full-transcript-language-toggle" role="group" aria-labelledby="full-transcript-language-label">
+               ${options
+                 .map(
+                   (option) =>
+                     `<button type="button" class="transcript-lang-btn${isSameLanguage(option.code, activeLang) ? " is-active" : ""}" data-full-transcript-lang="${escapeHtml(option.code)}" aria-pressed="${isSameLanguage(option.code, activeLang) ? "true" : "false"}">${option.isSource ? "Original" : "Translated"} · ${escapeHtml(languageDisplayName(option.code, view))}</button>`,
+                 )
+                 .join("")}
+             </div>
+             <span class="muted">${escapeHtml(activeLabel)}</span>
+           </div>`
+        : "";
+    if (!transcript.speech_present || transcript.segments.length === 0) {
+      return `
+        <div class="notice">
+          <p><strong>Dedicated transcription found no audible speech in this recording.</strong> No transcript segments were invented.</p>
+        </div>
+        <p class="muted">Transcription model: <span class="mono">${escapeHtml(transcription.model_id)}</span> · latency ${transcription.latency_ms.toLocaleString()} ms · source ${escapeHtml(sourceLabel)}.</p>
+        ${coverageNotes}`;
+    }
+    return `
+      <div class="notice">
+        <p><strong>Complete full transcript:</strong> A dedicated Gemini transcription pass preserves all audible commentary, including greetings, asides, repetitions, and speech outside procedural actions. Unintelligible speech is marked honestly and never filled in with guessed words.</p>
+      </div>
+      ${languageToggle}
+      <p class="muted">
+        Source: ${escapeHtml(sourceLabel)} · ${transcript.segments.length} segment${transcript.segments.length === 1 ? "" : "s"}
+        ${unintelligibleCount > 0 ? ` · ${unintelligibleCount} unintelligible` : ""}
+        · <span class="mono">${escapeHtml(transcription.model_id)}</span>
+        · ${transcription.latency_ms.toLocaleString()} ms
+      </p>
+      ${coverageNotes}
+      <div class="full-transcript-list" aria-label="Timestamped full transcript">
+        ${transcript.segments
+          .map((segment) => {
+            const text = resolveFullTranscriptText(segment, activeLang, sourceLang);
+            const timestamp = `${formatMs(segment.start_ms)}–${formatMs(segment.end_ms)}`;
+            const isUnintelligible = segment.intelligibility === "unintelligible";
+            const tag =
+              segment.intelligibility === "clear"
+                ? ""
+                : `<span class="tag tag-warning">${isUnintelligible ? "Unintelligible" : "Partially unintelligible"}</span>`;
+            return `
+              <article class="evidence-card transcript-segment" data-transcript-segment-id="${escapeHtml(segment.segment_id)}" data-media="${escapeHtml(segment.media_id)}">
+                <div class="action-title-row">
+                  <button type="button" class="seek-btn" data-seek-transcript="${escapeHtml(segment.segment_id)}">Seek ${escapeHtml(timestamp)}</button>
+                  ${segment.speaker_label ? `<span class="tag tag-neutral">${escapeHtml(segment.speaker_label)}</span>` : ""}
+                  ${tag}
+                </div>
+                <div class="transcript-segment-text${isUnintelligible ? " muted" : ""}">${escapeHtml(text)}</div>
+                ${segment.note ? `<p class="muted mt-sm">${escapeHtml(segment.note)}</p>` : ""}
+              </article>`;
+          })
+          .join("")}
+      </div>`;
+  }
+
   function renderTacitTab(): string {
     if (tacitMoments.length === 0) {
       return `<p class="muted">No non-verbal or visual-pointer intervals were identified in this package.</p>`;
@@ -1382,6 +1502,9 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
       case "procedure":
         panelEl.innerHTML = renderProcedureTab();
         break;
+      case "transcript":
+        panelEl.innerHTML = renderFullTranscriptTab();
+        break;
       case "tacit":
         panelEl.innerHTML = renderTacitTab();
         break;
@@ -1400,6 +1523,32 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
     }
 
     bindSeekButtons(panelEl);
+
+    if (state.activeTab === "transcript") {
+      panelEl
+        .querySelectorAll<HTMLButtonElement>("button[data-seek-transcript]")
+        .forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const segmentId = btn.dataset.seekTranscript || "";
+            const segment = (view.transcript?.segments || []).find(
+              (item) => item.segment_id === segmentId,
+            );
+            if (!segment) return;
+            switchSourceMedia(segment.media_id, segment.start_ms);
+            updateActiveCueBox(segment.start_ms);
+            applyPlaybackSync(false);
+          });
+        });
+      panelEl
+        .querySelectorAll<HTMLButtonElement>("button[data-full-transcript-lang]")
+        .forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.transcriptLang = btn.dataset.fullTranscriptLang || null;
+            renderInspector();
+            applyPlaybackSync(false);
+          });
+        });
+    }
 
     panelEl.querySelectorAll<HTMLButtonElement>("button[data-select-action]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1458,6 +1607,7 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
   shellEl.querySelector<HTMLSelectElement>("#lang-switcher")?.addEventListener("change", (ev) => {
     state.activeLang = (ev.target as HTMLSelectElement).value;
     state.tacitTranscriptLang = null;
+    state.transcriptLang = null;
     renderInspector();
     updateActiveCueBox((videoEl.currentTime || 0) * 1000);
   });

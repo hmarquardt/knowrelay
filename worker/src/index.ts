@@ -67,11 +67,14 @@ import {
   computeActualExtractionCostUsd,
   estimateEvidenceTranslationCallUsd,
   estimateStructuralTranslationCallUsd,
+  estimateTranscriptTranslationCallUsd,
+  estimateTranscriptionCallUsd,
   STRUCTURAL_TRANSLATION_OUTPUT_TOKENS,
   estimateVideoExtractionCost,
   EXTRA_TRANSLATION_RESPONSE_SCHEMA,
   isAllowedExtractionModel,
   parseExtraTranslationPayload,
+  round6,
   slugifyPackageId,
   type ExtraTranslationBundle,
   type ExtractionModelId,
@@ -80,6 +83,17 @@ import {
   type WireDraftPackage,
 } from "./extraction.ts";
 import { EXTRACTION_SPEC } from "./generated/extractionSpec.ts";
+import {
+  attachTranscriptToCompiled,
+  buildEmptyTranscriptArtifact,
+  buildTranscriptArtifact,
+  mergeTranscriptTranslations,
+  requestTranscriptTranslations,
+  requestTranscription,
+  TRANSCRIPTION_PROMPT_VERSION,
+  TRANSCRIPT_TRANSLATION_PROMPT_VERSION,
+  type TranscriptArtifactRecord,
+} from "./transcript.ts";
 import {
   collectEvidenceTranslationInput,
   collectEvidenceTranslations,
@@ -1196,6 +1210,8 @@ export async function handleFetch(
       includeAudio,
       extraTargetLanguagesCount: extraLangs,
       evidenceTranslationLanguagesCount: evidenceTranslationLangs,
+      includeTranscript: includeAudio,
+      transcriptTranslationLanguagesCount: evidenceTranslationLangs,
     });
     const userCredits = formatUserCredits(auth.user);
     const pool = await getGlobalPoolSummary(env.DB!);
@@ -1353,6 +1369,8 @@ export async function handleFetch(
       includeAudio: payload.audio_present !== false,
       extraTargetLanguagesCount: extraLangs,
       evidenceTranslationLanguagesCount: evidenceTranslationLangs,
+      includeTranscript: payload.audio_present !== false,
+      transcriptTranslationLanguagesCount: evidenceTranslationLangs,
     });
     const userCredits = formatUserCredits(auth.user);
     const pool = await getGlobalPoolSummary(env.DB!);
@@ -1627,8 +1645,29 @@ export async function handleFetch(
           return jsonResponse({ error: "gemini_file_not_ready" }, 400, { previewMode, noIndex: true });
         }
         Object.assign(job, latestJob);
+        const currentExtraLangs = countExtraStructuralTranslationLanguages(
+          job.source_language,
+          job.target_languages,
+        );
+        const currentEvidenceLangs = countEvidenceTranslationLanguages(
+          job.source_language,
+          job.target_languages,
+        );
+        const currentEstimate = estimateVideoExtractionCost({
+          durationSeconds: job.duration_seconds,
+          modelId: job.model_id,
+          mediaResolution: job.media_resolution,
+          fps: job.fps,
+          includeAudio: job.audio_present,
+          extraTargetLanguagesCount: currentExtraLangs,
+          evidenceTranslationLanguagesCount: currentEvidenceLangs,
+          includeTranscript: job.audio_present,
+          transcriptTranslationLanguagesCount: currentEvidenceLangs,
+        });
+        const reservedUsd = Math.max(job.estimated_cost_usd, currentEstimate.total_estimated_cost_usd);
+        job.estimated_cost_usd = reservedUsd;
         const reserveId = `res_ing_${crypto.randomUUID().replaceAll("-", "").slice(0, 14)}`;
-        const reservedMicros = usdToMicros(job.estimated_cost_usd);
+        const reservedMicros = usdToMicros(reservedUsd);
         const resv = await reserveBudgetAtomic(env.DB!, {
           reservationId: reserveId,
           googleSub: auth.user.google_sub,
@@ -1668,12 +1707,97 @@ export async function handleFetch(
             mediaResolution: job.media_resolution,
             fps: job.fps,
             includeAudio: job.audio_present,
+            extraTargetLanguagesCount: 0,
+            evidenceTranslationLanguagesCount: 0,
+            includeTranscript: false,
           });
+          const transcriptionEstimate = job.audio_present
+            ? estimateTranscriptionCallUsd(job.model_id, job.duration_seconds, true)
+            : 0;
+          let transcriptSourceLang = job.source_language !== "auto" ? job.source_language : "und";
+          let transcriptArtifact: TranscriptArtifactRecord | null = null;
+          if (job.audio_present) {
+            if (!canReserveNextCall(transcriptionEstimate)) {
+              await settleReservationAtomic(env.DB!, {
+                reservationId: reserveId,
+                actualMicros: 0,
+                newStatus: "released",
+                note: "extract_insufficient_reserved_budget_transcription",
+              });
+              settled = true;
+              job.status = "failed";
+              job.error_message = "Reserved budget does not cover the dedicated transcription call.";
+              await writeJob(env.MEDIA_BUCKET, job);
+              return jsonResponse(
+                { error: "insufficient_reserved_budget", message: job.error_message },
+                402,
+                { previewMode, noIndex: true },
+              );
+            }
+            totalCostUsd = round6(totalCostUsd + transcriptionEstimate);
+            const transcription = await requestTranscription({
+              fileUri: job.gemini_file_uri!,
+              mimeType: job.mime_type === "video/quicktime" ? "video/mov" : job.mime_type,
+              durationSeconds: job.duration_seconds,
+              mediaId: job.media_id,
+              sourceLanguageHint: job.source_language,
+              domainContext: job.domain_context,
+              modelId: job.model_id,
+              apiKey: env.GEMINI_API_KEY,
+              fetchImpl,
+              apiBase: GEMINI_API_BASE,
+              nowIso: new Date().toISOString(),
+            });
+            const transcriptionCostUsd = transcription.usageKnown
+              ? computeActualExtractionCostUsd(
+                  job.model_id,
+                  transcription.usage.inputTokens,
+                  transcription.usage.outputTokens,
+                  transcription.usage.thinkingTokens,
+                )
+              : transcriptionEstimate;
+            totalCostUsd = round6(totalCostUsd - transcriptionEstimate + transcriptionCostUsd);
+            totalIn += transcription.usage.inputTokens;
+            totalOut += transcription.usage.outputTokens;
+            totalThink += transcription.usage.thinkingTokens;
+            if (!transcription.ok || !transcription.compiled) {
+              throw new Error(
+                `Dedicated transcription failed: ${transcription.error || "unknown_error"}`,
+              );
+            }
+            transcriptSourceLang = transcription.compiled.source_language || transcriptSourceLang;
+            transcriptArtifact = buildTranscriptArtifact({
+              mediaId: job.media_id,
+              sourceLanguage: transcriptSourceLang,
+              compiled: transcription.compiled,
+              transcription: {
+                model_id: job.model_id,
+                prompt_version: TRANSCRIPTION_PROMPT_VERSION,
+                created_at: transcription.createdAt,
+                input_tokens: transcription.usage.inputTokens,
+                output_tokens: transcription.usage.outputTokens,
+                thinking_tokens: transcription.usage.thinkingTokens,
+                estimated_cost_usd: transcriptionCostUsd,
+                latency_ms: transcription.latencyMs,
+              },
+            });
+          } else {
+            transcriptArtifact = buildEmptyTranscriptArtifact({
+              mediaId: job.media_id,
+              sourceLanguage: job.source_language,
+              modelId: job.model_id,
+              createdAt: new Date().toISOString(),
+              note: "No audio stream was declared for this recording; dedicated transcription was not run.",
+            });
+          }
           if (!canReserveNextCall(mainCallEstimate.total_estimated_cost_usd)) {
             await settleReservationAtomic(env.DB!, {
               reservationId: reserveId,
-              actualMicros: 0,
-              newStatus: "released",
+              actualMicros: usdToMicros(totalCostUsd),
+              newStatus: totalCostUsd > 0 ? "settled" : "released",
+              ...(totalCostUsd > 0
+                ? { inputTokens: totalIn, outputTokens: totalOut, thinkingTokens: totalThink }
+                : {}),
               note: "extract_insufficient_reserved_budget",
             });
             settled = true;
@@ -1686,8 +1810,8 @@ export async function handleFetch(
               { previewMode, noIndex: true },
             );
           }
+          totalCostUsd = round6(totalCostUsd + mainCallEstimate.total_estimated_cost_usd);
           const prompt = buildPromptForJob(job, primaryTarget);
-          totalCostUsd = mainCallEstimate.total_estimated_cost_usd;
           const genRes = await fetchImpl(`${GEMINI_API_BASE}/models/${job.model_id}:generateContent`, {
             method: "POST",
             headers: { "x-goog-api-key": env.GEMINI_API_KEY, "Content-Type": "application/json" },
@@ -1719,10 +1843,16 @@ export async function handleFetch(
             job.status = "failed";
             job.error_message = `Gemini extraction failed (HTTP ${genRes.status}).`;
             await writeJob(env.MEDIA_BUCKET, job);
+            const failedCostUsd = genRes.status === 400
+              ? round6(totalCostUsd - mainCallEstimate.total_estimated_cost_usd)
+              : totalCostUsd;
             await settleReservationAtomic(env.DB!, {
               reservationId: reserveId,
-              actualMicros: genRes.status === 400 ? 0 : usdToMicros(totalCostUsd),
-              newStatus: genRes.status === 400 ? "released" : "settled",
+              actualMicros: failedCostUsd > 0 ? usdToMicros(failedCostUsd) : 0,
+              newStatus: failedCostUsd > 0 ? "settled" : "released",
+              ...(failedCostUsd > 0
+                ? { inputTokens: totalIn, outputTokens: totalOut, thinkingTokens: totalThink }
+                : {}),
               note: `extract_http_${genRes.status}`,
             });
             settled = true;
@@ -1735,16 +1865,18 @@ export async function handleFetch(
 
           const genData = (await genRes.json()) as Record<string, unknown>;
           const usage = extractUsageTokens(genData);
-          const mainCost = computeActualExtractionCostUsd(
-            job.model_id,
-            usage.inputTokens,
-            usage.outputTokens,
-            usage.thinkingTokens,
-          );
+          const mainCost = genData.usageMetadata
+            ? computeActualExtractionCostUsd(
+                job.model_id,
+                usage.inputTokens,
+                usage.outputTokens,
+                usage.thinkingTokens,
+              )
+            : mainCallEstimate.total_estimated_cost_usd;
           totalIn += usage.inputTokens;
           totalOut += usage.outputTokens;
           totalThink += usage.thinkingTokens;
-          if (genData.usageMetadata) totalCostUsd = mainCost;
+          totalCostUsd = round6(totalCostUsd - mainCallEstimate.total_estimated_cost_usd + mainCost);
 
           const extracted = extractJsonText(genData);
           if (!extracted.text) {
@@ -1771,6 +1903,11 @@ export async function handleFetch(
             third_party_rights_notes: job.third_party_rights_notes,
           };
 
+          const compiledSourceOverride = job.source_language !== "auto"
+            ? job.source_language
+            : (transcriptSourceLang && transcriptSourceLang !== "und"
+                ? transcriptSourceLang
+                : job.source_language);
           const baseCompiled = compileDraftToPackageAndView(
             draft,
             mediaMeta,
@@ -1789,7 +1926,7 @@ export async function handleFetch(
             },
             {
               packageId: job.package_id,
-              sourceLanguageOverride: job.source_language,
+              sourceLanguageOverride: compiledSourceOverride,
               targetLanguageOverride: primaryTarget,
             },
           );
@@ -1884,7 +2021,7 @@ export async function handleFetch(
                   },
                   {
                     packageId: job.package_id,
-                    sourceLanguageOverride: job.source_language,
+                    sourceLanguageOverride: compiledSourceOverride,
                     targetLanguageOverride: primaryTarget,
                     extraTranslations: extraBundles,
                   },
@@ -1960,6 +2097,83 @@ export async function handleFetch(
             }
           }
 
+          // Dedicated transcript translations are metered separately from procedural evidence
+          // translations and stored inside the transcript artifact.
+          if (
+            env.GEMINI_API_KEY &&
+            transcriptArtifact &&
+            transcriptArtifact.source_language !== "und" &&
+            transcriptArtifact.segments.some((segment) => Boolean(segment.source_text?.trim()))
+          ) {
+            const transcriptTargets = [
+              ...new Set([primaryTarget, ...extraTargets]),
+            ].filter((lang) => lang && lang !== transcriptArtifact!.source_language);
+            for (const lang of transcriptTargets) {
+              if (transcriptArtifact.translation_runs.some((run) => run.language === lang)) continue;
+              const transcriptCallEstimate = estimateTranscriptTranslationCallUsd(
+                job.model_id,
+                job.duration_seconds,
+              );
+              if (!canReserveNextCall(transcriptCallEstimate)) {
+                translationWarnings.push(`insufficient_reserved_budget:transcript_translation:${lang}`);
+                continue;
+              }
+              totalCostUsd = round6(totalCostUsd + transcriptCallEstimate);
+              const generatedTranscript = await requestTranscriptTranslations({
+                segments: transcriptArtifact.segments,
+                targetLanguage: lang,
+                modelId: job.model_id,
+                apiKey: env.GEMINI_API_KEY,
+                fetchImpl,
+                apiBase: GEMINI_API_BASE,
+                nowIso,
+              });
+              const transcriptTxCost = generatedTranscript.usageKnown
+                ? computeActualExtractionCostUsd(
+                    job.model_id,
+                    generatedTranscript.usage.inputTokens,
+                    generatedTranscript.usage.outputTokens,
+                    generatedTranscript.usage.thinkingTokens,
+                  )
+                : transcriptCallEstimate;
+              totalCostUsd = round6(totalCostUsd - transcriptCallEstimate + transcriptTxCost);
+              totalIn += generatedTranscript.usage.inputTokens;
+              totalOut += generatedTranscript.usage.outputTokens;
+              totalThink += generatedTranscript.usage.thinkingTokens;
+              if (Object.keys(generatedTranscript.entries).length > 0) {
+                mergeTranscriptTranslations(transcriptArtifact, generatedTranscript.entries, lang);
+              }
+              transcriptArtifact.translation_runs.push({
+                language: lang,
+                inference: {
+                  model_id: job.model_id,
+                  prompt_version: TRANSCRIPT_TRANSLATION_PROMPT_VERSION,
+                  created_at: generatedTranscript.createdAt,
+                  input_tokens: generatedTranscript.usage.inputTokens,
+                  output_tokens: generatedTranscript.usage.outputTokens,
+                  thinking_tokens: generatedTranscript.usage.thinkingTokens,
+                  estimated_cost_usd: transcriptTxCost,
+                  latency_ms: generatedTranscript.latencyMs,
+                },
+              });
+              if (!generatedTranscript.ok || !generatedTranscript.complete) {
+                translationWarnings.push(
+                  `transcript_translation_${generatedTranscript.ok ? "incomplete" : "failed"}:${lang}${
+                    generatedTranscript.error ? `:${generatedTranscript.error}` : ""
+                  }`,
+                );
+              }
+            }
+          }
+          if (transcriptArtifact) {
+            attachTranscriptToCompiled(
+              finalCompiled.knowledgePackage as Record<string, unknown>,
+              finalCompiled.appPackageView as Record<string, unknown>,
+              finalCompiled.libraryEntry as Record<string, unknown>,
+              transcriptArtifact,
+            );
+          }
+
           await settleReservationAtomic(env.DB!, {
             reservationId: reserveId,
             actualMicros: usdToMicros(totalCostUsd),
@@ -1993,6 +2207,13 @@ export async function handleFetch(
             JSON.stringify(finalCompiled.audit, null, 2) + "\n",
             { httpMetadata: { contentType: "application/json; charset=utf-8" } },
           );
+          if (transcriptArtifact) {
+            await env.MEDIA_BUCKET.put(
+              `drafts/${job.job_id}/transcript.json`,
+              JSON.stringify(transcriptArtifact, null, 2) + "\n",
+              { httpMetadata: { contentType: "application/json; charset=utf-8" } },
+            );
+          }
 
           job.status = "ready_for_review";
           job.actual_cost_usd = totalCostUsd;
@@ -2025,6 +2246,7 @@ export async function handleFetch(
                 evidence: ((finalCompiled.appPackageView.evidence_explorer as unknown[]) || []).length,
                 uncertainties: ((finalCompiled.appPackageView.uncertainties as unknown[]) || []).length,
                 languages: ((finalCompiled.appPackageView.languages as unknown[]) || []).length,
+                transcript_segments: transcriptArtifact ? transcriptArtifact.segments.length : 0,
               },
             },
             200,
@@ -2107,11 +2329,12 @@ export async function handleFetch(
         );
       }
 
-      const [mediaObj, pkgObj, viewObj, entryObj] = await Promise.all([
+      const [mediaObj, pkgObj, viewObj, entryObj, transcriptObj] = await Promise.all([
         env.MEDIA_BUCKET.get(mediaKey),
         env.MEDIA_BUCKET.get(`drafts/${job.job_id}/package.json`),
         env.MEDIA_BUCKET.get(`drafts/${job.job_id}/view.json`),
         env.MEDIA_BUCKET.get(`drafts/${job.job_id}/entry.json`),
+        env.MEDIA_BUCKET.get(`drafts/${job.job_id}/transcript.json`),
       ]);
       if (!mediaObj?.body || !pkgObj || !viewObj || !entryObj) {
         return jsonResponse({ error: "draft_artifacts_incomplete" }, 409, { previewMode, noIndex: true });
@@ -2145,6 +2368,13 @@ export async function handleFetch(
       await env.MEDIA_BUCKET.put(r2ViewKey, await viewObj.text(), {
         httpMetadata: { contentType: "application/json; charset=utf-8" },
       });
+      if (transcriptObj && visibility === "public") {
+        await env.MEDIA_BUCKET.put(
+          `packages/${job.package_id}.transcript.json`,
+          await transcriptObj.text(),
+          { httpMetadata: { contentType: "application/json; charset=utf-8" } },
+        );
+      }
 
       const nowMs = Date.now();
       await insertUserPackage(env.DB!, {
@@ -2175,6 +2405,7 @@ export async function handleFetch(
         `drafts/${job.job_id}/view.json`,
         `drafts/${job.job_id}/entry.json`,
         `drafts/${job.job_id}/audit.json`,
+        `drafts/${job.job_id}/transcript.json`,
         `drafts/${job.job_id}/job.json`,
       ]);
 
@@ -2219,6 +2450,7 @@ export async function handleFetch(
           `drafts/${job.job_id}/view.json`,
           `drafts/${job.job_id}/entry.json`,
           `drafts/${job.job_id}/audit.json`,
+          `drafts/${job.job_id}/transcript.json`,
           `drafts/${job.job_id}/job.json`,
         ]);
         return jsonResponse({ ok: true, deleted_job_id: job.job_id }, 200, {
@@ -2973,7 +3205,11 @@ export async function handleFetch(
         });
       }
       const viewJson = JSON.parse(await viewObj.text()) as { source_media?: Array<{ media_id?: string }> };
-      const keysToDelete = [`packages/${slug}.view.json`, `packages/${slug}.package.json`];
+      const keysToDelete = [
+        `packages/${slug}.view.json`,
+        `packages/${slug}.package.json`,
+        `packages/${slug}.transcript.json`,
+      ];
       for (const m of viewJson.source_media || []) {
         if (m.media_id && SLUG_RE.test(m.media_id)) {
           keysToDelete.push(`media/${m.media_id}.webm`, `media/${m.media_id}.mp4`);

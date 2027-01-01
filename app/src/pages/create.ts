@@ -472,6 +472,9 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
           evidence_translation_languages_count?: number;
           evidence_translation_expected_items?: number;
           evidence_translation_cost_usd?: number;
+          transcription_cost_usd?: number;
+          transcript_translation_languages_count?: number;
+          transcript_translation_cost_usd?: number;
           total_estimated_cost_usd: number;
           pricing_note: string;
         };
@@ -514,6 +517,8 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
           <div><dt>Max output allowance</dt><dd class="mono">${e.expected_output_tokens.toLocaleString()}</dd></div>
           ${e.extra_languages_count > 0 ? `<div><dt>Structural translations (${e.extra_languages_count})</dt><dd class="mono">~$${(e.structural_translation_cost_usd ?? 0).toFixed(4)}</dd></div>` : ""}
           ${(e.evidence_translation_languages_count ?? 0) > 0 ? `<div><dt>Literal evidence translations (${e.evidence_translation_languages_count} lang${e.evidence_translation_languages_count === 1 ? "" : "s"} × ~${e.evidence_translation_expected_items ?? 0} items)</dt><dd class="mono">~$${(e.evidence_translation_cost_usd ?? 0).toFixed(4)}</dd></div>` : ""}
+          ${(e.transcription_cost_usd ?? 0) > 0 ? `<div><dt>Dedicated full transcript pass</dt><dd class="mono">~$${e.transcription_cost_usd!.toFixed(4)}</dd></div>` : ""}
+          ${(e.transcript_translation_languages_count ?? 0) > 0 ? `<div><dt>Transcript translations (${e.transcript_translation_languages_count} lang${e.transcript_translation_languages_count === 1 ? "" : "s"})</dt><dd class="mono">~$${(e.transcript_translation_cost_usd ?? 0).toFixed(4)}</dd></div>` : ""}
           <div class="est-total"><dt>Conservative ceiling</dt><dd class="mono">$${e.total_estimated_cost_usd.toFixed(4)}</dd></div>
           <div><dt>Your remaining credit</dt><dd class="mono">$${userRem.toFixed(4)} / $${b.ceiling_usd.toFixed(2)}</dd></div>
           <div><dt>Demo pool remaining</dt><dd class="mono">$${poolRem.toFixed(4)} / $${poolLim.toFixed(2)}</dd></div>
