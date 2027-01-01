@@ -1763,3 +1763,105 @@ test("multipart video upload resumes per part, checks assembled bytes, and retri
   ]);
   assert.equal((await env.DB.prepare("SELECT COUNT(*) AS n FROM usage_ledger").first()).n, 0);
 });
+
+test("gemini-status is POST-only and preserves auth, ownership, CSRF, and persisted state", async () => {
+  const env = makeEnv();
+  const cookie = await createTestUserCookie(env, "status-owner", "status-owner@example.test");
+  const other = await createTestUserCookie(env, "status-other", "status-other@example.test");
+  const csrf = ownerHeaders(cookie);
+  const created = await handleFetch(new Request(`${ORIGIN}/api/create/jobs`, {
+    method: "POST",
+    headers: csrf,
+    body: JSON.stringify({
+      title: "Gemini status test", creator: "Test owner", mime_type: "video/mp4",
+      duration_seconds: 10, file_size_bytes: 16, sha256: "b".repeat(64),
+    }),
+  }), env);
+  assert.equal(created.status, 201);
+  const job = (await created.json()).job;
+  const jobPath = `/api/create/jobs/${job.job_id}`;
+  const media = await handleFetch(new Request(`${ORIGIN}${jobPath}/media`, {
+    method: "PUT",
+    headers: { ...csrf, "Content-Type": "video/mp4", "Content-Length": "16" },
+    body: new TextEncoder().encode("0123456789abcdef"),
+  }), env);
+  assert.equal(media.status, 200);
+
+  let statusCalls = 0;
+  const fakeGemini = async (url, init) => {
+    const u = String(url);
+    if (u.includes("/upload/v1beta/files")) {
+      return new Response("{}", {
+        status: 200,
+        headers: { "X-Goog-Upload-URL": "https://generativelanguage.googleapis.com/upload/status-s1" },
+      });
+    }
+    if (u === "https://generativelanguage.googleapis.com/upload/status-s1") {
+      return Response.json({
+        file: { name: "files/status1", uri: "https://files.stub/status1", state: "PROCESSING" },
+      });
+    }
+    if (u === "https://generativelanguage.googleapis.com/v1beta/files/status1") {
+      statusCalls += 1;
+      assert.equal(init.method, "GET");
+      assert.equal(new Headers(init.headers).get("x-goog-api-key"), MOCK_UPSTREAM_AUTH);
+      return Response.json({
+        name: "files/status1",
+        uri: "https://files.stub/status1",
+        state: "ACTIVE",
+        videoMetadata: { videoDuration: "10s" },
+      });
+    }
+    throw new Error(`Unexpected Gemini URL: ${u}`);
+  };
+
+  const uploaded = await handleFetch(new Request(`${ORIGIN}${jobPath}/gemini-upload`, {
+    method: "POST",
+    headers: csrf,
+  }), env, fakeGemini);
+  assert.equal(uploaded.status, 200);
+  assert.equal((await uploaded.json()).state, "PROCESSING");
+
+  const statusUrl = `${ORIGIN}${jobPath}/gemini-status`;
+  const getStatus = await handleFetch(new Request(statusUrl, { method: "GET", headers: csrf }), env, fakeGemini);
+  assert.equal(getStatus.status, 405);
+  assert.equal((await getStatus.json()).error, "method_not_allowed");
+
+  const noOrigin = await handleFetch(new Request(statusUrl, {
+    method: "POST",
+    headers: { "X-KnowRelay-CSRF": "1", Cookie: cookie },
+  }), env, fakeGemini);
+  assert.equal(noOrigin.status, 403);
+  assert.equal((await noOrigin.json()).error, "cross_origin_rejected");
+
+  const noCsrf = await handleFetch(new Request(statusUrl, {
+    method: "POST",
+    headers: { Origin: ORIGIN, Cookie: cookie },
+  }), env, fakeGemini);
+  assert.equal(noCsrf.status, 403);
+  assert.equal((await noCsrf.json()).error, "csrf_header_required");
+
+  const unauthenticated = await handleFetch(new Request(statusUrl, {
+    method: "POST",
+    headers: { Origin: ORIGIN, "X-KnowRelay-CSRF": "1" },
+  }), env, fakeGemini);
+  assert.equal(unauthenticated.status, 401);
+  assert.equal((await unauthenticated.json()).error, "sign_in_required");
+
+  const wrongOwner = await handleFetch(new Request(statusUrl, {
+    method: "POST",
+    headers: ownerHeaders(other),
+  }), env, fakeGemini);
+  assert.equal(wrongOwner.status, 404);
+  assert.equal((await wrongOwner.json()).error, "job_not_found");
+  assert.equal(statusCalls, 0);
+
+  const polled = await handleFetch(new Request(statusUrl, { method: "POST", headers: csrf }), env, fakeGemini);
+  assert.equal(polled.status, 200);
+  assert.deepEqual(await polled.json(), { state: "ACTIVE", job_status: "gemini_active" });
+  assert.equal(statusCalls, 1);
+  const stored = JSON.parse(await (await env.MEDIA_BUCKET.get(`drafts/${job.job_id}/job.json`)).text());
+  assert.equal(stored.gemini_file_state, "ACTIVE");
+  assert.equal(stored.status, "gemini_active");
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) AS n FROM reservations").first()).n, 0);
+});

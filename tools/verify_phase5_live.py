@@ -165,7 +165,7 @@ def main() -> int:
         while state == "PROCESSING":
             assert time.monotonic() < deadline, "Timed out polling Gemini file status"
             time.sleep(2.5)
-            gs = hc.get(
+            gs = hc.post(
                 f"{ORIGIN}/api/create/jobs/{created_job_id}/gemini-status",
                 headers=csrf_hdr,
             )

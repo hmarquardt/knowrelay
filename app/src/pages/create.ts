@@ -849,7 +849,7 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
         await new Promise((r) => window.setTimeout(r, 2500));
         pollCount += 1;
         const stRes = await fetch(`/api/create/jobs/${encodeURIComponent(activeJobId)}/gemini-status`, {
-          method: "GET",
+          method: "POST",
           credentials: "same-origin",
           headers: { "X-KnowRelay-CSRF": "1" },
         });

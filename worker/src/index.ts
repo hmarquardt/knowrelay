@@ -1566,7 +1566,10 @@ export async function handleFetch(
       }
     }
 
-    if (sub === "gemini-status" && request.method === "GET") {
+    if (sub === "gemini-status") {
+      if (request.method !== "POST") {
+        return jsonResponse({ error: "method_not_allowed" }, 405, { previewMode, noIndex: true });
+      }
       if (!env.GEMINI_API_KEY || !job.gemini_file_name) {
         return jsonResponse({ error: "gemini_file_missing" }, 400, { previewMode, noIndex: true });
       }
