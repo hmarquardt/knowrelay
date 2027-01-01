@@ -1737,6 +1737,7 @@ test("multipart video upload resumes per part, checks assembled bytes, and retri
   let attempts = 0;
   const uploads = [];
   const fakeGemini = async (url, init) => {
+    assert.equal(init.redirect, "manual");
     const headers = new Headers(init.headers);
     const cmd = headers.get("X-Goog-Upload-Command");
     if (cmd === "start") {

@@ -625,7 +625,9 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
       selected = { file, mimeType };
       original = { ...info, ...selected };
       chooseVideo(original);
-      prepStatus.textContent = "Original selected for upload. Optimize on this device to reduce transfer size.";
+      prepStatus.textContent = Math.max(info.width, info.height) >= 3840
+        ? "This 4K recording may take several minutes to optimize. Keep this page open, or upload the original."
+        : "Original selected for upload. Optimize on this device to reduce transfer size.";
       showPreview(file);
     } catch (error) {
       if (controller.signal.aborted) return;

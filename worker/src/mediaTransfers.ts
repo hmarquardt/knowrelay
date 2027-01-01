@@ -198,7 +198,7 @@ export async function abortGeminiTransfer(
   const state = await readTransfer<GeminiTransfer>(db, jobId, "gemini");
   if (state && validUploadUrl(state.uploadUrl, uploadBase)) {
     await fetchImpl(state.uploadUrl, {
-      method: "POST", redirect: "error", headers: { "X-Goog-Upload-Command": "cancel" },
+      method: "POST", redirect: "manual", headers: { "X-Goog-Upload-Command": "cancel" },
     }).catch(() => {});
   }
   await forgetTransfer(db, jobId, "gemini");
@@ -248,7 +248,7 @@ export async function sendVideoToGemini(options: {
   }
   if (state.uncertain) {
     const query = await fetchImpl(state.uploadUrl, {
-      method: "POST", redirect: "error", headers: { "X-Goog-Upload-Command": "query" },
+      method: "POST", redirect: "manual", headers: { "X-Goog-Upload-Command": "query" },
     });
     if ([404, 410].includes(query.status) || query.headers.get("X-Goog-Upload-Status") === "final") {
       await forgetTransfer(db, job.job_id, "gemini");
@@ -274,7 +274,7 @@ export async function sendVideoToGemini(options: {
   let response: Response;
   try {
     response = await fetchImpl(state.uploadUrl, {
-      method: "POST", redirect: "error",
+      method: "POST", redirect: "manual",
       headers: {
         "Content-Length": String(length),
         "X-Goog-Upload-Offset": String(state.offset),
