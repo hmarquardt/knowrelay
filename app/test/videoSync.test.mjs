@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resolvePlaybackSync } from "../src/lib/videoSync.ts";
+import { computeAlignedScrollTop, resolvePlaybackSync } from "../src/lib/videoSync.ts";
 
 const MOCK_VIEW = {
   evidence_explorer: [
@@ -66,4 +66,56 @@ test("multi-video switching scopes sync strictly to active media_id", () => {
   assert.equal(m2.inGap, false);
   assert.equal(m2.primaryEvidenceId, "ev_vid2");
   assert.equal(m2.primaryActionId, "act_4");
+});
+
+test("computeAlignedScrollTop aligns card top to fixed anchor regardless of partial visibility", () => {
+  // Card below anchor (partially visible) still scrolls up so its top hits anchorTop
+  assert.equal(
+    computeAlignedScrollTop({
+      currentScrollTop: 120,
+      cardTop: 420,
+      anchorTop: 100,
+      maxScrollTop: 2400,
+    }),
+    440,
+  );
+  // Card above anchor (backward seek) scrolls back up to align top edge exactly
+  assert.equal(
+    computeAlignedScrollTop({
+      currentScrollTop: 950,
+      cardTop: -80,
+      anchorTop: 100,
+      maxScrollTop: 2400,
+    }),
+    770,
+  );
+  // Final card with trailing padding reaches anchorTop without clamping prematurely
+  assert.equal(
+    computeAlignedScrollTop({
+      currentScrollTop: 2100,
+      cardTop: 480,
+      anchorTop: 100,
+      maxScrollTop: 2800,
+    }),
+    2480,
+  );
+  // Clamps cleanly at container bounds [0, maxScrollTop]
+  assert.equal(
+    computeAlignedScrollTop({
+      currentScrollTop: 40,
+      cardTop: 20,
+      anchorTop: 100,
+      maxScrollTop: 1000,
+    }),
+    0,
+  );
+  assert.equal(
+    computeAlignedScrollTop({
+      currentScrollTop: 950,
+      cardTop: 400,
+      anchorTop: 100,
+      maxScrollTop: 1000,
+    }),
+    1000,
+  );
 });

@@ -97,3 +97,20 @@ export function resolvePlaybackSync(
     nearestPriorActionId: prior?.linked_action_ids?.[0] || null,
   };
 }
+
+/**
+ * Compute deterministic scrollTop inside the instruction scroll container so the
+ * top edge of `card` aligns strictly with `anchorTop` (e.g., the top edge of
+ * the stationary video player on desktop, or the top of the scroll panel on mobile).
+ */
+export function computeAlignedScrollTop(params: {
+  currentScrollTop: number;
+  cardTop: number;
+  anchorTop: number;
+  maxScrollTop: number;
+}): number {
+  const delta = params.cardTop - params.anchorTop;
+  const rawTarget = params.currentScrollTop + delta;
+  const ceiling = Math.max(0, params.maxScrollTop);
+  return Math.max(0, Math.min(ceiling, Math.round(rawTarget)));
+}

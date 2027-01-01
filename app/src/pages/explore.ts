@@ -9,7 +9,7 @@ import {
 } from "../lib/format";
 import { extractPackageSlug } from "../lib/routing";
 import { getSourceDisplay, getTranslation, packageTitleText, resolveText } from "../lib/text";
-import { resolvePlaybackSync } from "../lib/videoSync";
+import { computeAlignedScrollTop, resolvePlaybackSync } from "../lib/videoSync";
 import type {
   AppPackageView,
   EvidenceExplorerEntry,
@@ -132,10 +132,8 @@ function renderLocalizedBlock(
   `;
 }
 
-function isElementMostlyVisible(el: HTMLElement): boolean {
-  const rect = el.getBoundingClientRect();
-  const vh = window.innerHeight || document.documentElement.clientHeight;
-  return rect.top >= 64 && rect.bottom <= vh - 32;
+function isDesktopSplit(): boolean {
+  return window.innerWidth >= 1040;
 }
 
 export async function renderExplore(root: HTMLElement): Promise<void> {
@@ -376,6 +374,16 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
         : ""
     }
 
+    <div class="studio-tabs-strip">
+      <div class="tab-bar" role="tablist" aria-label="Inspector sections">
+        <button type="button" class="tab-btn" role="tab" id="tab-procedure" data-tab="procedure" aria-controls="panel-inspector">Procedure (${view.procedure_outline.length})</button>
+        <button type="button" class="tab-btn" role="tab" id="tab-claims" data-tab="claims" aria-controls="panel-inspector">Claims (${view.procedure_outline.reduce((n, a) => n + a.claims.length, 0)})</button>
+        <button type="button" class="tab-btn" role="tab" id="tab-evidence" data-tab="evidence" aria-controls="panel-inspector">Evidence (${view.evidence_explorer.length})</button>
+        <button type="button" class="tab-btn" role="tab" id="tab-glossary" data-tab="glossary" aria-controls="panel-inspector">Glossary (${view.glossary.length})</button>
+        <button type="button" class="tab-btn" role="tab" id="tab-uncertainty" data-tab="uncertainty" aria-controls="panel-inspector">Uncertainty (${view.uncertainties.length + view.conflicts.length + view.quarantined_evidence.length})</button>
+      </div>
+    </div>
+
     <div class="studio-layout">
       <section class="media-panel media-panel-sticky" aria-label="Source media player">
         <div class="video-stage" id="video-stage">
@@ -400,15 +408,8 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
         </div>
       </section>
 
-      <section aria-label="Extracted knowledge inspector">
-        <div class="tab-bar" role="tablist" aria-label="Inspector sections">
-          <button type="button" class="tab-btn" role="tab" id="tab-procedure" data-tab="procedure" aria-controls="panel-inspector">Procedure (${view.procedure_outline.length})</button>
-          <button type="button" class="tab-btn" role="tab" id="tab-claims" data-tab="claims" aria-controls="panel-inspector">Claims (${view.procedure_outline.reduce((n, a) => n + a.claims.length, 0)})</button>
-          <button type="button" class="tab-btn" role="tab" id="tab-evidence" data-tab="evidence" aria-controls="panel-inspector">Evidence (${view.evidence_explorer.length})</button>
-          <button type="button" class="tab-btn" role="tab" id="tab-glossary" data-tab="glossary" aria-controls="panel-inspector">Glossary (${view.glossary.length})</button>
-          <button type="button" class="tab-btn" role="tab" id="tab-uncertainty" data-tab="uncertainty" aria-controls="panel-inspector">Uncertainty (${view.uncertainties.length + view.conflicts.length + view.quarantined_evidence.length})</button>
-        </div>
-        <div id="panel-inspector" role="tabpanel" aria-labelledby="tab-procedure"></div>
+      <section class="inspector-column" aria-label="Extracted knowledge inspector">
+        <div id="panel-inspector" class="inspector-scroll" role="tabpanel" aria-labelledby="tab-procedure"></div>
       </section>
     </div>
   `;
@@ -458,6 +459,7 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
     });
   }
 
+  const videoStageEl = shellEl.querySelector<HTMLElement>("#video-stage")!;
   const videoEl = shellEl.querySelector<HTMLVideoElement>("#source-video")!;
   const fallbackEl = shellEl.querySelector<HTMLElement>("#video-fallback")!;
   const fallbackMsg = shellEl.querySelector<HTMLElement>("#video-fallback-msg")!;
@@ -470,7 +472,7 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
   const autoFollowToggle = shellEl.querySelector<HTMLInputElement>("#auto-follow-toggle")!;
 
   let pendingSeekSeconds: number | null = null;
-  let lastAutoScrolledKey = "";
+  let lastSyncedPrimaryKey = "";
 
   function activeMediaRecord() {
     return view.source_media.find((m) => m.media_id === state.activeMediaId) || view.source_media[0];
@@ -577,22 +579,72 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
     `;
   }
 
+  function alignCardToAnchor(cardEl: HTMLElement, options: { smooth: boolean }): void {
+    const anchorTop = isDesktopSplit()
+      ? videoStageEl.getBoundingClientRect().top
+      : panelEl.getBoundingClientRect().top;
+    const targetTop = computeAlignedScrollTop({
+      currentScrollTop: panelEl.scrollTop,
+      cardTop: cardEl.getBoundingClientRect().top,
+      anchorTop,
+      maxScrollTop: panelEl.scrollHeight - panelEl.clientHeight,
+    });
+    panelEl.scrollTo({ top: targetTop, behavior: options.smooth ? "smooth" : "auto" });
+  }
+
+  function syncSelectionClasses(): void {
+    panelEl.querySelectorAll<HTMLElement>(".action-card[data-action-id]").forEach((card) => {
+      const aid = card.dataset.actionId || "";
+      const isSel = aid === state.selectedActionId;
+      card.classList.toggle("is-selected", isSel);
+      card.querySelector(".action-select-btn")?.setAttribute("aria-pressed", isSel ? "true" : "false");
+    });
+    panelEl.querySelectorAll<HTMLElement>(".evidence-card[data-evidence-id]").forEach((card) => {
+      const eid = card.dataset.evidenceId || "";
+      card.classList.toggle("is-selected", eid === state.selectedEvidenceId);
+    });
+    cueTimeline.querySelectorAll<HTMLButtonElement>(".cue-btn").forEach((btn) => {
+      const evId = btn.dataset.ev || "";
+      const active =
+        (evId && state.playbackActiveEvidenceIds.includes(evId)) ||
+        (evId && evId === state.selectedEvidenceId);
+      btn.classList.toggle("is-active", Boolean(active));
+    });
+  }
+
   /** Lightweight class/aria sync on timeupdate — never destroys DOM or focus. */
-  function applyPlaybackSync(allowScroll: boolean): void {
+  function applyPlaybackSync(
+    allowScroll: boolean,
+    opts?: { forceAlign?: boolean; smooth?: boolean },
+  ): void {
     const currentMs = Math.max(0, (videoEl.currentTime || 0) * 1000);
     const sync = resolvePlaybackSync(view, state.activeMediaId, currentMs);
+    const forceAlign = opts?.forceAlign === true;
+    const smooth = opts?.smooth !== false;
 
     state.playbackPrimaryActionId = sync.primaryActionId;
     state.playbackActiveActionIds = sync.activeActionIds;
     state.playbackPrimaryEvidenceId = sync.primaryEvidenceId;
     state.playbackActiveEvidenceIds = sync.activeEvidenceIds;
 
+    const effectivePrimaryActionId =
+      sync.primaryActionId || (forceAlign ? sync.nearestPriorActionId : null);
+    const effectivePrimaryEvidenceId =
+      sync.primaryEvidenceId || (forceAlign ? sync.nearestPriorEvidenceId : null);
+
     if (state.autoFollow && !sync.inGap && sync.primaryActionId) {
       state.selectedActionId = sync.primaryActionId;
-      state.selectedStageId = actionById.get(sync.primaryActionId)?.stage_id || state.selectedStageId;
+      state.selectedStageId =
+        actionById.get(sync.primaryActionId)?.stage_id || state.selectedStageId;
+    } else if (state.autoFollow && forceAlign && effectivePrimaryActionId) {
+      state.selectedActionId = effectivePrimaryActionId;
+      state.selectedStageId =
+        actionById.get(effectivePrimaryActionId)?.stage_id || state.selectedStageId;
     }
     if (state.autoFollow && !sync.inGap && sync.primaryEvidenceId) {
       state.selectedEvidenceId = sync.primaryEvidenceId;
+    } else if (state.autoFollow && forceAlign && effectivePrimaryEvidenceId) {
+      state.selectedEvidenceId = effectivePrimaryEvidenceId;
     }
 
     // Update cue timeline buttons in place
@@ -605,49 +657,80 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
       btn.classList.toggle("is-primary-cue", Boolean(evId && evId === sync.primaryEvidenceId));
     });
 
-    // Update visible inspector cards in place
-    let scrollTarget: HTMLElement | null = null;
+    // Update visible inspector cards in place; highlight ALL overlapping items,
+    // mark ONLY the single primary item with .is-playback-primary & aria-current="step".
+    let primaryCard: HTMLElement | null = null;
+    let primaryKey = "";
+
     panelEl.querySelectorAll<HTMLElement>(".action-card[data-action-id]").forEach((card) => {
       const aid = card.dataset.actionId || "";
       const isLive = sync.activeActionIds.includes(aid);
-      const isPrimary = aid === sync.primaryActionId;
+      const isPrimary = aid === effectivePrimaryActionId && (isLive || forceAlign);
       const isSel = aid === state.selectedActionId;
       card.classList.toggle("is-playback-active", isLive);
-      card.classList.toggle("is-selected", isSel || isPrimary);
+      card.classList.toggle("is-playback-primary", isPrimary);
+      card.classList.toggle("is-selected", isSel);
       if (isPrimary) {
         card.setAttribute("aria-current", "step");
-        if (state.activeTab === "procedure") scrollTarget = card;
+        if (state.activeTab === "procedure") {
+          primaryCard = card;
+          primaryKey = `procedure:${aid}`;
+        }
       } else {
         card.removeAttribute("aria-current");
       }
-      card.querySelector(".action-select-btn")?.setAttribute("aria-pressed", isSel || isPrimary ? "true" : "false");
+      card.querySelector(".action-select-btn")?.setAttribute("aria-pressed", isSel ? "true" : "false");
     });
 
     panelEl.querySelectorAll<HTMLElement>(".evidence-card[data-evidence-id]").forEach((card) => {
       const eid = card.dataset.evidenceId || "";
       const isLive = sync.activeEvidenceIds.includes(eid);
-      const isPrimary = eid === sync.primaryEvidenceId;
+      const isPrimary = eid === effectivePrimaryEvidenceId && (isLive || forceAlign);
       card.classList.toggle("is-playback-active", isLive);
-      card.classList.toggle("is-selected", eid === state.selectedEvidenceId || isPrimary);
-      if (isPrimary && state.activeTab === "evidence") scrollTarget = card;
+      card.classList.toggle("is-playback-primary", isPrimary);
+      card.classList.toggle("is-selected", eid === state.selectedEvidenceId);
+      if (isPrimary) {
+        card.setAttribute("aria-current", "step");
+        if (state.activeTab === "evidence") {
+          primaryCard = card;
+          primaryKey = `evidence:${eid}`;
+        }
+      } else {
+        card.removeAttribute("aria-current");
+      }
     });
 
-    panelEl.querySelectorAll<HTMLElement>(".claim-card[data-evidence-ids]").forEach((card) => {
+    panelEl.querySelectorAll<HTMLElement>(".claim-card[data-claim-id]").forEach((card) => {
       const rawIds = (card.dataset.evidenceIds || "").split(",").filter(Boolean);
       const matches = rawIds.some((id) => sync.activeEvidenceIds.includes(id));
+      const isPrimaryClaim =
+        matches &&
+        !primaryCard &&
+        state.activeTab === "claims" &&
+        rawIds.includes(effectivePrimaryEvidenceId || "");
       card.classList.toggle("is-playback-active", matches);
-      if (matches && !scrollTarget && state.activeTab === "claims") scrollTarget = card;
+      card.classList.toggle("is-playback-primary", isPrimaryClaim);
+      if (isPrimaryClaim) {
+        card.setAttribute("aria-current", "step");
+        primaryCard = card;
+        primaryKey = `claims:${card.dataset.claimId || ""}`;
+      } else {
+        card.removeAttribute("aria-current");
+      }
     });
 
     updateActiveCueBox(currentMs);
 
-    const scrollKey = `${state.activeTab}:${sync.primaryEvidenceId || sync.primaryActionId || ""}`;
-    if (allowScroll && state.autoFollow && scrollTarget && scrollKey !== lastAutoScrolledKey) {
-      lastAutoScrolledKey = scrollKey;
-      const targetEl = scrollTarget as HTMLElement;
-      if (!isElementMostlyVisible(targetEl)) {
-        targetEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      }
+    // Scroll strictly when Auto-follow is ON and either primary item changed or forceAlign requested.
+    if (
+      allowScroll &&
+      state.autoFollow &&
+      primaryCard &&
+      primaryKey &&
+      (forceAlign || primaryKey !== lastSyncedPrimaryKey)
+    ) {
+      lastSyncedPrimaryKey = primaryKey;
+      alignCardToAnchor(primaryCard as HTMLElement, { smooth });
     }
   }
 
@@ -720,9 +803,24 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
         state.selectedStageId = act.stage_id;
       }
     }
-    lastAutoScrolledKey = "";
+    syncSelectionClasses();
+    if (state.autoFollow) {
+      const targetCard =
+        (state.activeTab === "procedure" && state.selectedActionId
+          ? panelEl.querySelector<HTMLElement>(`.action-card[data-action-id="${CSS.escape(state.selectedActionId)}"]`)
+          : null) ||
+        (state.activeTab === "evidence" && evId
+          ? panelEl.querySelector<HTMLElement>(`.evidence-card[data-evidence-id="${CSS.escape(evId)}"]`)
+          : null);
+      if (targetCard) {
+        lastSyncedPrimaryKey =
+          state.activeTab === "procedure"
+            ? `procedure:${state.selectedActionId}`
+            : `evidence:${evId}`;
+        alignCardToAnchor(targetCard, { smooth: true });
+      }
+    }
     switchSourceMedia(mediaId, startMs);
-    renderInspector();
     updateActiveCueBox(startMs);
   }
 
@@ -734,10 +832,19 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
       seekToEvidence(firstEv.media_id, firstEv.start_ms, firstEv.end_ms, firstEv.evidence_id);
       return;
     }
+    syncSelectionClasses();
+    if (state.autoFollow) {
+      const card = panelEl.querySelector<HTMLElement>(
+        `.action-card[data-action-id="${CSS.escape(act.action_id)}"]`,
+      );
+      if (card) {
+        lastSyncedPrimaryKey = `procedure:${act.action_id}`;
+        alignCardToAnchor(card, { smooth: true });
+      }
+    }
     if (act.first_media_id && typeof act.first_timestamp_ms === "number") {
       switchSourceMedia(act.first_media_id, act.first_timestamp_ms);
     }
-    renderInspector();
   }
 
   function bindSeekButtons(container: HTMLElement): void {
@@ -794,7 +901,7 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
                   .join("");
 
                 return `
-                  <article class="action-card${isSelected ? " is-selected" : ""}${isLive ? " is-playback-active" : ""}" data-action-id="${escapeHtml(act.action_id)}"${act.action_id === state.playbackPrimaryActionId ? ' aria-current="step"' : ""}>
+                  <article class="action-card${isSelected ? " is-selected" : ""}${isLive ? " is-playback-active" : ""}${act.action_id === state.playbackPrimaryActionId ? " is-playback-primary" : ""}" data-action-id="${escapeHtml(act.action_id)}"${act.action_id === state.playbackPrimaryActionId ? ' aria-current="step"' : ""}>
                     <button type="button" class="action-select-btn" data-select-action="${escapeHtml(act.action_id)}" aria-pressed="${isSelected ? "true" : "false"}" title="Select step and jump video to this moment">
                       <span class="action-title-row">
                         <strong>${stage.stage_order}.${act.action_order} ${escapeHtml(resolveText(act.action_title, state.activeLang === "side-by-side" ? targetLangs[0] || "en" : state.activeLang))}</strong>
@@ -859,7 +966,7 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
                   })
                   .join("");
                 return `
-                  <article class="claim-card${isSelected ? " is-selected" : ""}${isLive ? " is-playback-active" : ""}" data-evidence-ids="${escapeHtml(claim.evidence_ids.join(","))}">
+                  <article class="claim-card${isSelected ? " is-selected" : ""}${isLive ? " is-playback-active" : ""}" data-claim-id="${escapeHtml(claim.claim_id)}" data-evidence-ids="${escapeHtml(claim.evidence_ids.join(","))}">
                     <div class="tag-row">
                       <span class="tag tag-${escapeHtml(claim.epistemic_status)}">${escapeHtml(epistemicLabel(claim.epistemic_status))}</span>
                       <span class="tag tag-neutral">${claim.verification_source ? "Externally Verified" : "Unverified"}</span>
@@ -1094,17 +1201,17 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
   autoFollowToggle.addEventListener("change", () => {
     state.autoFollow = autoFollowToggle.checked;
     if (state.autoFollow) {
-      lastAutoScrolledKey = "";
-      applyPlaybackSync(true);
+      lastSyncedPrimaryKey = "";
+      applyPlaybackSync(true, { forceAlign: true, smooth: true });
     }
   });
 
   shellEl.querySelectorAll<HTMLButtonElement>(".tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.activeTab = (btn.dataset.tab as StudioTab) || "procedure";
-      lastAutoScrolledKey = "";
+      lastSyncedPrimaryKey = "";
       renderInspector();
-      applyPlaybackSync(false);
+      applyPlaybackSync(state.autoFollow, { forceAlign: true, smooth: true });
     });
   });
 
