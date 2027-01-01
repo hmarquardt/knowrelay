@@ -1,3 +1,5 @@
+import { evidenceTranslationOutputTokens } from "./extraction.ts";
+
 /**
  * Faithful transcript translations for Beyond the Transcript.
  *
@@ -205,7 +207,7 @@ export function parseEvidenceTranslationPayload(
   modelId: string,
   createdAt: string,
 ): Record<string, EvidenceTranslationEntry> {
-  const out: Record<string, EvidenceTranslationEntry> = {};
+  const out: Record<string, EvidenceTranslationEntry> = Object.create(null);
   const provenance = {
     generator_type: "model" as const,
     model_id: modelId,
@@ -215,7 +217,9 @@ export function parseEvidenceTranslationPayload(
     reviewer_note:
       "Automated transcript translation with separated procedural interpretation; requires bilingual review.",
   };
-  for (const item of raw.items || []) {
+  const items = raw && Array.isArray(raw.items) ? raw.items : [];
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
     const id = String(item.id || "").trim();
     if (!id) continue;
     const lit = String(item.literal_translation || "").trim();
@@ -293,20 +297,20 @@ function mergeEntryReusingExistingLiteral(
   next: EvidenceTranslationEntry,
   language: string,
 ): EvidenceTranslationEntry {
-  const existingLiteral = (previous?.literal_translation || "").trim();
+  const existingLiteral = previous?.literal_translation;
   return {
     ...(previous || {}),
     ...next,
     language,
-    literal_translation: existingLiteral || next.literal_translation || null,
+    provenance: previous?.provenance || next.provenance,
+    ambiguities: previous?.ambiguities ?? next.ambiguities,
+    literal_translation: existingLiteral?.trim() ? existingLiteral : next.literal_translation || null,
     procedural_interpretation:
-      (next.procedural_interpretation || "").trim()
-        ? next.procedural_interpretation
-        : previous?.procedural_interpretation || null,
+      previous?.procedural_interpretation || next.procedural_interpretation || null,
     visual_observation:
-      (next.visual_observation || "").trim() ? next.visual_observation : previous?.visual_observation || null,
+      previous?.visual_observation || next.visual_observation || null,
     why_video_matters:
-      (next.why_video_matters || "").trim() ? next.why_video_matters : previous?.why_video_matters || null,
+      previous?.why_video_matters || next.why_video_matters || null,
   };
 }
 
@@ -365,6 +369,7 @@ export interface EvidenceTranslationUsage {
 export interface EvidenceTranslationResult {
   entries: Record<string, EvidenceTranslationEntry>;
   usage: EvidenceTranslationUsage;
+  usageKnown: boolean;
   createdAt: string;
   ok: boolean;
   complete: boolean;
@@ -399,6 +404,7 @@ export async function requestEvidenceTranslations(opts: {
     return {
       entries: {},
       usage: emptyUsage(),
+      usageKnown: false,
       createdAt,
       ok: true,
       complete: true,
@@ -419,7 +425,7 @@ export async function requestEvidenceTranslations(opts: {
         generationConfig: {
           responseMimeType: "application/json",
           responseSchema: EVIDENCE_TRANSLATION_RESPONSE_SCHEMA,
-          maxOutputTokens: 16384,
+          maxOutputTokens: evidenceTranslationOutputTokens(items.length),
         },
       }),
       signal: controller.signal,
@@ -428,6 +434,7 @@ export async function requestEvidenceTranslations(opts: {
     return {
       entries: {},
       usage: emptyUsage(),
+      usageKnown: false,
       createdAt,
       ok: false,
       complete: false,
@@ -442,6 +449,7 @@ export async function requestEvidenceTranslations(opts: {
     return {
       entries: {},
       usage: emptyUsage(),
+      usageKnown: res.status >= 400 && res.status < 500,
       createdAt,
       ok: false,
       complete: false,
@@ -457,6 +465,7 @@ export async function requestEvidenceTranslations(opts: {
     return {
       entries: {},
       usage: emptyUsage(),
+      usageKnown: false,
       createdAt,
       ok: false,
       complete: false,
@@ -484,6 +493,7 @@ export async function requestEvidenceTranslations(opts: {
     return {
       entries: {},
       usage,
+      usageKnown: Boolean(data.usageMetadata),
       createdAt,
       ok: false,
       complete: false,
@@ -508,6 +518,7 @@ export async function requestEvidenceTranslations(opts: {
     return {
       entries: {},
       usage,
+      usageKnown: Boolean(data.usageMetadata),
       createdAt,
       ok: false,
       complete: false,
@@ -533,9 +544,13 @@ export async function requestEvidenceTranslations(opts: {
     })
     .map((item) => item.id);
   const complete = missingIds.length === 0;
+  const requestedEntries = Object.fromEntries(
+    allIds.filter((id) => Object.hasOwn(entries, id)).map((id) => [id, entries[id]]),
+  );
   return {
-    entries,
+    entries: requestedEntries,
     usage,
+    usageKnown: Boolean(data.usageMetadata),
     createdAt,
     ok: true,
     complete,

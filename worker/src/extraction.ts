@@ -47,7 +47,7 @@ export const EVIDENCE_TRANSLATION_INPUT_TOKENS_PER_ITEM = 150;
 export const EVIDENCE_TRANSLATION_BASE_OUTPUT_TOKENS = 2000;
 export const EVIDENCE_TRANSLATION_OUTPUT_TOKENS_PER_ITEM = 400;
 export const STRUCTURAL_TRANSLATION_INPUT_TOKENS = 2500;
-export const STRUCTURAL_TRANSLATION_OUTPUT_TOKENS = 4000;
+export const STRUCTURAL_TRANSLATION_OUTPUT_TOKENS = 8192;
 
 export function estimateExpectedEvidenceCount(durationSeconds: number): number {
   if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return 1;
@@ -75,6 +75,11 @@ export function estimateStructuralTranslationCallUsd(modelId: ExtractionModelId)
   );
 }
 
+export function evidenceTranslationOutputTokens(itemCount: number): number {
+  return Math.min(16384, EVIDENCE_TRANSLATION_BASE_OUTPUT_TOKENS +
+    Math.max(1, Math.floor(itemCount)) * EVIDENCE_TRANSLATION_OUTPUT_TOKENS_PER_ITEM);
+}
+
 export function estimateEvidenceTranslationCallUsd(
   modelId: ExtractionModelId,
   evidenceItemCount: number,
@@ -83,8 +88,7 @@ export function estimateEvidenceTranslationCallUsd(
   return textCallCostUsd(
     modelId,
     EVIDENCE_TRANSLATION_BASE_INPUT_TOKENS + items * EVIDENCE_TRANSLATION_INPUT_TOKENS_PER_ITEM,
-    EVIDENCE_TRANSLATION_BASE_OUTPUT_TOKENS +
-      items * EVIDENCE_TRANSLATION_OUTPUT_TOKENS_PER_ITEM,
+    evidenceTranslationOutputTokens(items),
   );
 }
 
@@ -131,7 +135,7 @@ export function estimateVideoExtractionCost(params: {
     fps = 1.0,
     includeAudio = true,
     promptTokens = 3000,
-    expectedOutputTokens = 8000,
+    expectedOutputTokens = 16384,
     extraTargetLanguagesCount = 0,
     evidenceTranslationLanguagesCount = 0,
     expectedEvidenceCount = estimateExpectedEvidenceCount(durationSeconds),

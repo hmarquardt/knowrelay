@@ -11,10 +11,9 @@
   - `media/enxertia_por_garfagem.webm` (Nevinho, CC BY-SA 3.0)
   - `media/hexagonal_origami_box_part_1.webm` (Slashme, CC BY-SA 3.0 — source-aligned `offset=0` VP9/Opus transcode from `.ogv`)
   - `media/hexagonal_origami_box_part_2.webm` (Slashme, CC BY-SA 3.0 — source-aligned `offset=0` VP9/Opus transcode from `.ogv`)
-- **Worker Secrets (stored exclusively in Cloudflare secrets — never in Git):**
-  - `GEMINI_API_KEY` — direct Gemini Developer API key for owner-gated Live coaching
-  - `KNOWRELAY_OWNER_TOKEN` — owner authorization token (`>= 16` chars, constant-time verified on `POST /api/live/sessions` and `/api/live/sessions/:id/terminate`)
-- **Worker Vars (`worker/wrangler.json`):** `PREVIEW_MODE=false`, `INFERENCE_ENABLED=true`, `KNOWRELAY_LIVE_MAX_SPEND_USD=2.00`, `APP_COMMIT_SHA=<exact deployed commit>` (keeps `account_id`, `routes`, and secrets out of committed config).
+- **D1 database:** Existing `knowrelay-db`, bound as `DB`. Its database ID comes from `KNOWRELAY_D1_DATABASE_ID` in the deploy environment or the operator's private `~/.config/secrets/knowrelay.env`.
+- **Worker secrets:** Existing `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GEMINI_API_KEY`, `KNOWRELAY_OWNER_EMAIL`, and `KNOWRELAY_OWNER_TOKEN` are managed in Cloudflare. The optional `SESSION_SIGNING_SECRET` takes precedence over the owner token for signing sessions.
+- **Worker configuration:** `worker/wrangler.json` contains shared settings, the existing R2 binding, and inference limits. The release command adds the D1 binding, custom domain, and exact commit SHA to a temporary config inside `worker/.wrangler/`.
 
 ## 2. CFLab Analytics Registration (`WPS-03`, `WPS-04`, `WPS-23`)
 
@@ -25,30 +24,41 @@
   - Before insert: `0000176c-00000000-00005153-8a8599a2201563fdeccf39da963ebc4d`
   - After insert: `0000176c-00000002-00005153-e2a3c81e676f42e11846212db35ad644`
 
-## 3. GitHub Actions Gated Deployment (`WPS-25`)
+## 3. GitHub Actions and authorized recovery (`WPS-25`)
 
-Workflow: `.github/workflows/validate.yml`
-- **`validate` job** runs on every push/PR: schema check, Ruff, pytest, secret scan, `app` `npm ci`/`typecheck`/`build`/`test`, `worker` tests, and `wrangler deploy --dry-run`.
-- **`deploy` job** runs only on `main` when `vars.CLOUDFLARE_DEPLOY_ENABLED == 'true'` OR via explicit `workflow_dispatch` with `deploy_production=true`.
-- To enable automatic CI deployments, add a **KnowRelay-scoped** `CLOUDFLARE_API_TOKEN` repository secret and `CLOUDFLARE_ACCOUNT_ID` variable in GitHub repo settings, then set `CLOUDFLARE_DEPLOY_ENABLED=true`. Never store rotating local Wrangler OAuth tokens in GitHub Secrets.
+The [Validate and deploy workflow](../.github/workflows/validate.yml) runs the Python, schema, secret scan, TypeScript, app, and Worker checks. It also dry-runs the same Wrangler configuration the production command generates, using a placeholder database ID.
 
-## 4. Production Smoke Verification (`WPS-26`)
+CI deploys the current `main` commit after validation when explicitly dispatched with `deploy_production=true` or when the push gate is enabled. It requires the `CLOUDFLARE_API_TOKEN` and `KNOWRELAY_D1_DATABASE_ID` repository secrets plus the `CLOUDFLARE_ACCOUNT_ID` repository variable or secret. Leave `CLOUDFLARE_DEPLOY_ENABLED` false until these are configured and a manual dispatch has succeeded. Use a KnowRelay-scoped token with Worker deployment and preflight permissions.
 
-Run read-only live checks after every deploy:
+During an owner-authorized production incident, use an existing authenticated Wrangler session and a clean checkout of the intended commit already pushed to `origin/main`:
+
+```sh
+node tools/deploy_production.mjs --deploy --break-glass "$(git rev-parse HEAD)"
+```
+
+The command checks the database identity against Cloudflare and checks Worker secret names. It then builds, deploys the Worker and assets together, and checks the live commit and runtime. The temporary Wrangler config is removed after use. The command preserves existing Worker secrets and disables automatic resource provisioning.
+
+## 4. Runtime verification (`WPS-26`)
+
+The deployment command exits nonzero if health, D1 budget-pool reads, the published translation cache, administrator route protection, or R2 range reads fail. Re-run it in verification mode without deploying:
+
+```sh
+node tools/deploy_production.mjs --verify "$(git rev-parse HEAD)"
+```
+
+For browser and site-standard checks, use the canonical Elastic Banana verifier:
 
 ```sh
 uv run --with pillow --with playwright python /Users/hmarquardt/elasticbanana/tools/web_standard_check.py \
   check-live --url https://knowrelay.elasticbanana.com \
-  --expected-commit "$DEPLOY_SHA" \
-  --analytics-site-id as_2AOokX2wx8pDf7Y1r06oEI \
-  --browser
+  --expected-commit "$(git rev-parse HEAD)" \
+  --analytics-site-id as_2AOokX2wx8pDf7Y1r06oEI --browser
 ```
 
-Also verify HTTP `206` byte-range video streaming on `/media/*`, public read-only `/api/packages/*`, fail-closed `401`/`403` unauthenticated `POST /api/live/sessions`, and owner-authenticated Live session create + `DELETE` terminate cycle.
+Use a real administrator browser session to confirm Google sign-in, the dashboard, and balances. The release verifier makes no paid inference calls.
 
-## 5. Non-Destructive Rollback Procedure (`WPS-27`)
+## 5. D1 migrations and rollback (`WPS-27`)
 
-1. **Worker rollback:** Redeploy the previous validated `main` commit through `.github/workflows/validate.yml` (`workflow_dispatch` with `deploy_production=true`), or run `wrangler rollback` on `knowrelay` so Worker code and static assets roll back atomically without altering DNS.
-2. **R2 package rollback:** Re-upload the prior validated `*.view.json` files to `knowrelay-media/packages/` without deleting media objects.
-3. **Analytics rollback:** Restore `cflab-analytics` only if ever required using the before-registration bookmark recorded above.
-4. **Verification:** Re-run `check-live` confirming `/version.json` matches the rolled-back commit SHA.
+Before a schema change, confirm the current schema and captured D1 Time Travel bookmark for `knowrelay-db`. Review pending migrations and apply only required additive changes to that same database. The deploy command leaves migration execution to the operator.
+
+For a Worker regression, activate a previously verified, D1-bound Cloudflare Worker version with Wrangler rollback, or revert the release on `main` and deploy the resulting commit through the same gated command. Verify the restored SHA and live health. Worker rollback preserves D1 and R2; restore a prior package object separately only if its contents changed.

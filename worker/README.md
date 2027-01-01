@@ -1,9 +1,12 @@
-# `worker/` — Cloudflare Worker API (Deferred to Phase 2+)
+# Cloudflare Worker
 
-No Cloudflare Worker is provisioned or deployed during Phase 0.
+The Worker serves the KnowRelay app and API at `https://knowrelay.elasticbanana.com`. The production release command binds D1 as `DB` and R2 as `MEDIA_BUCKET`.
 
-## Planned Scope
+```sh
+npm --prefix app ci --ignore-scripts
+app/node_modules/.bin/tsc -p worker/tsconfig.json
+npm --prefix worker test
+node tools/deploy_production.mjs --dry-run
+```
 
-- **Proposed preview:** `https://knowrelay-preview.hmarquardt.workers.dev` (isolated, `noindex`, analytics inert, no production bindings).
-- **Proposed production:** `https://knowrelay.elasticbanana.com` (gated via GitHub Actions `CLOUDFLARE_DEPLOY_ENABLED=true` or explicit `workflow_dispatch` on `main`).
-- **Security (`WPS-20`, `WPS-22`, `WPS-24`):** Strict CSP and security headers on all responses (limiting `camera`/`microphone` in `Permissions-Policy` strictly to justified Act III live coaching routes), authenticated/rate-limited inference endpoints, dedicated per-app bindings only where justified, `/version.json` commit-SHA endpoint for `WPS-26` smoke verification.
+See the [deployment and rollback runbook](../docs/deployment-and-rollback.md) for the production command, credential setup, and runtime checks.

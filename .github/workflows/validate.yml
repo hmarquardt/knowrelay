@@ -18,10 +18,6 @@ concurrency:
   group: knowrelay-${{ github.ref }}
   cancel-in-progress: false
 
-env:
-  WRANGLER_VERSION: "4.156.0"
-  WRANGLER_SEND_METRICS: "false"
-
 jobs:
   validate:
     name: Validate schemas, tests, lint, build, and secrets
@@ -68,11 +64,13 @@ jobs:
           npm run build
           npm test
 
-      - name: Run Worker unit tests
-        run: node --test worker/test/worker.test.mjs
+      - name: Typecheck and test Worker
+        run: |
+          app/node_modules/.bin/tsc -p worker/tsconfig.json
+          npm --prefix worker test
 
       - name: Dry-run Wrangler Worker bundle
-        run: npx --yes "wrangler@${WRANGLER_VERSION}" deploy --dry-run --config worker/wrangler.json --outdir .wrangler/dry-run
+        run: node tools/deploy_production.mjs --dry-run "${GITHUB_SHA}"
 
   deploy:
     if: >-
@@ -84,8 +82,6 @@ jobs:
     needs: validate
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    env:
-      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
       - name: Checkout exact main commit
         uses: actions/checkout@v4
@@ -97,84 +93,9 @@ jobs:
           cache: npm
           cache-dependency-path: app/package-lock.json
 
-      - name: Require dedicated Cloudflare deployment credentials
+      - name: Deploy and verify KnowRelay production
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: |
-          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo '::error::Missing CLOUDFLARE_API_TOKEN secret or CLOUDFLARE_ACCOUNT_ID variable.'
-            exit 1
-          fi
-
-      - name: Redacted Worker access preflight
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: |
-          set -uo pipefail
-          probe_url="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/services/knowrelay"
-          status="$(curl -sS --retry 3 --retry-delay 2 -o /dev/null -w '%{http_code}' \
-            --max-time 30 -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-            "$probe_url" || printf '000')"
-          echo "Worker access probe for knowrelay: HTTP ${status}"
-          case "$status" in
-            200) ;;
-            *)
-              echo "::error::Token cannot access knowrelay Worker (HTTP ${status})."
-              exit 1
-              ;;
-          esac
-
-      - name: Build app with exact commit version.json
-        working-directory: app
-        run: |
-          npm ci --ignore-scripts
-          npm run build
-          node -e '
-            const fs = require("fs");
-            fs.writeFileSync("dist/version.json", JSON.stringify({
-              service: "knowrelay",
-              commit: process.env.GITHUB_SHA,
-              revision: process.env.GITHUB_SHA,
-              commit_sha: process.env.GITHUB_SHA,
-              phase: "phase4-production",
-              preview_mode: false
-            }, null, 2) + "\n");
-          '
-
-      - name: Generate throwaway deployment config (keeps routes/account_id out of Git)
-        run: |
-          node -e '
-            const fs = require("fs");
-            const cfg = JSON.parse(fs.readFileSync("worker/wrangler.json", "utf8"));
-            cfg.vars = Object.assign({}, cfg.vars, { APP_COMMIT_SHA: process.env.GITHUB_SHA });
-            cfg.routes = [{ pattern: "knowrelay.elasticbanana.com", custom_domain: true }];
-            fs.writeFileSync("worker/wrangler.deploy.json", JSON.stringify(cfg, null, 2) + "\n");
-          '
-
-      - name: Deploy knowrelay production Worker
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: |
-          npx --yes "wrangler@${WRANGLER_VERSION}" deploy \
-            --config worker/wrangler.deploy.json \
-            --no-x-provision --no-x-auto-create \
-            --message "KnowRelay production ${GITHUB_SHA}"
-
-      - name: Verify live commit SHA matches deployed revision
-        run: |
-          set -euo pipefail
-          for i in $(seq 1 12); do
-            if curl -fsS https://knowrelay.elasticbanana.com/version.json > "$RUNNER_TEMP/version.json"; then
-              break
-            fi
-            sleep 5
-          done
-          cat "$RUNNER_TEMP/version.json"
-          node -e '
-            const fs = require("fs");
-            const v = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/version.json", "utf8"));
-            if (v.commit_sha !== process.env.GITHUB_SHA) {
-              console.error("Live commit mismatch:", v.commit_sha, "expected:", process.env.GITHUB_SHA);
-              process.exit(1);
-            }
-          '
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+          KNOWRELAY_D1_DATABASE_ID: ${{ secrets.KNOWRELAY_D1_DATABASE_ID }}
+        run: node tools/deploy_production.mjs --deploy "${GITHUB_SHA}"

@@ -24,6 +24,7 @@ import {
   type EvidenceForTranslation,
   type EvidenceTranslationEntry,
 } from "../worker/src/evidenceTranslation.ts";
+import { evidenceTranslationOutputTokens } from "../worker/src/extraction.ts";
 import { EXTRACTION_SPEC } from "../worker/src/generated/extractionSpec.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -128,7 +129,7 @@ function rateFor(model: string): { input: number; output: number } {
 function estimateCost(model: string, prompt: string, itemCount: number): number {
   const rate = rateFor(model);
   const inputTokens = Math.ceil(prompt.length / 4) + 250;
-  const outputTokens = itemCount * 180 + 300;
+  const outputTokens = evidenceTranslationOutputTokens(itemCount);
   const usd = (inputTokens / 1_000_000) * rate.input + (outputTokens / 1_000_000) * rate.output;
   return Math.round(usd * 1_000_000) / 1_000_000;
 }
@@ -339,12 +340,13 @@ async function main(): Promise<void> {
       }
     }
     const rates = rateFor(args.model);
-    const costUsd =
-      Math.round(
+    const costUsd = result.usageKnown
+      ? Math.round(
         ((result.usage.inputTokens / 1_000_000) * rates.input +
           ((result.usage.outputTokens + result.usage.thinkingTokens) / 1_000_000) * rates.output) *
           1_000_000,
-      ) / 1_000_000;
+      ) / 1_000_000
+      : plan.estimateUsd;
     ledger.entries.push({
       timestamp_utc: nowIso,
       package_id: plan.packageId,

@@ -17,6 +17,7 @@ export interface D1PreparedStatementLike {
 
 export interface D1DatabaseLike {
   prepare(query: string): D1PreparedStatementLike;
+  batch(statements: D1PreparedStatementLike[]): Promise<Array<{ meta?: { changes?: number } }>>;
 }
 
 export interface UserRow {
@@ -379,82 +380,58 @@ export async function reserveBudgetAtomic(
     }
   }
 
-  // Conditional atomic reserve on user account.
-  const uUpd = await db
-    .prepare(
-      `UPDATE users
-       SET reserved_micros = reserved_micros + ?
-       WHERE google_sub = ? AND (credit_limit_micros - spent_micros - reserved_micros) >= ?`,
-    )
-    .bind(reserve, params.googleSub, reserve)
-    .run();
-  if (!uUpd.meta?.changes) {
-    return {
-      ok: false,
-      code: "user_credit_exhausted",
-      status: 402,
-      message: "Your remaining AI credits are insufficient for this request.",
-    };
-  }
-
-  // Conditional atomic reserve on global demo pool.
-  const pUpd = await db
-    .prepare(
-      `UPDATE budget_pool
-       SET reserved_micros = reserved_micros + ?, updated_at_ms = ?
-       WHERE id = 1 AND (pool_limit_micros - spent_micros - reserved_micros) >= ?`,
-    )
-    .bind(reserve, nowMs, reserve)
-    .run();
-  if (!pUpd.meta?.changes) {
-    // Roll back user reserve atomically.
-    await db
-      .prepare("UPDATE users SET reserved_micros = MAX(0, reserved_micros - ?) WHERE google_sub = ?")
-      .bind(reserve, params.googleSub)
-      .run();
-    return {
-      ok: false,
-      code: "global_pool_exhausted",
-      status: 402,
-      message: "The public demonstration inference pool is currently exhausted.",
-    };
-  }
-
   const expiresAtMs = nowMs + Math.max(15, Math.round(params.durationSeconds)) * 1000;
-  try {
-    await db
-      .prepare(
-        `INSERT INTO reservations (
-          reservation_id, google_sub, kind, model_id, package_id, action_id,
-          interaction_id, reserved_micros, actual_micros, status,
-          created_at_ms, expires_at_ms, settled_at_ms, note
-        ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, NULL, 'active', ?, ?, NULL, ?)`,
+  // D1 runs the batch in one transaction. Each changes() checks the previous write,
+  // so a denied insert cannot increment either balance.
+  const [inserted] = await db.batch([
+    db.prepare(
+      `INSERT INTO reservations (
+        reservation_id, google_sub, kind, model_id, package_id, action_id,
+        interaction_id, reserved_micros, actual_micros, status,
+        created_at_ms, expires_at_ms, settled_at_ms, note
       )
-      .bind(
-        params.reservationId,
-        params.googleSub,
-        params.kind,
-        params.modelId,
-        params.packageId ?? null,
-        params.actionId ?? null,
-        reserve,
-        nowMs,
-        expiresAtMs,
-        params.note ?? null,
-      )
-      .run();
-  } catch (err) {
-    await db
-      .prepare("UPDATE users SET reserved_micros = MAX(0, reserved_micros - ?) WHERE google_sub = ?")
-      .bind(reserve, params.googleSub)
-      .run();
-    await db
-      .prepare(
-        "UPDATE budget_pool SET reserved_micros = MAX(0, reserved_micros - ?), updated_at_ms = ? WHERE id = 1",
-      )
-      .bind(reserve, nowMs)
-      .run();
-    throw err;
+      SELECT ?, u.google_sub, ?, ?, ?, ?, NULL, ?, NULL, 'active', ?, ?, NULL, ?
+      FROM users u CROSS JOIN budget_pool p
+      WHERE u.google_sub = ? AND p.id = 1 AND p.inference_paused = 0
+        AND u.credit_limit_micros - u.spent_micros - u.reserved_micros >= ?
+        AND p.pool_limit_micros - p.spent_micros - p.reserved_micros >= ?
+        AND (? != 'live' OR (
+          (SELECT COUNT(*) FROM reservations
+           WHERE kind = 'live' AND status = 'active' AND expires_at_ms > ?) < p.max_global_concurrent_live
+          AND (SELECT COUNT(*) FROM reservations
+               WHERE kind = 'live' AND status = 'active' AND expires_at_ms > ?
+                 AND google_sub = u.google_sub) < p.max_user_concurrent_live
+        ))`,
+    ).bind(
+      params.reservationId, params.kind, params.modelId, params.packageId ?? null,
+      params.actionId ?? null, reserve, nowMs, expiresAtMs, params.note ?? null,
+      params.googleSub, reserve, reserve, params.kind, nowMs, nowMs,
+    ),
+    db.prepare(
+      `UPDATE users SET reserved_micros = reserved_micros + ?
+       WHERE google_sub = ? AND changes() = 1`,
+    ).bind(reserve, params.googleSub),
+    db.prepare(
+      `UPDATE budget_pool SET reserved_micros = reserved_micros + ?, updated_at_ms = ?
+       WHERE id = 1 AND changes() = 1`,
+    ).bind(reserve, nowMs),
+  ]);
+  if (!inserted.meta?.changes) {
+    const currentPool = await ensurePoolRow(db, nowMs);
+    if (currentPool.inference_paused) {
+      return { ok: false, code: "inference_paused", status: 503, message: "Paid AI inference is temporarily paused." };
+    }
+    const user = await getUserBySub(db, params.googleSub);
+    if (!user || user.credit_limit_micros - user.spent_micros - user.reserved_micros < reserve) {
+      return { ok: false, code: "user_credit_exhausted", status: 402, message: "Your remaining AI credits are insufficient for this request." };
+    }
+    if (
+      params.kind === "live" &&
+      currentPool.pool_limit_micros - currentPool.spent_micros - currentPool.reserved_micros >= reserve
+    ) {
+      return { ok: false, code: "global_concurrency_limit_reached", status: 429, message: "A concurrent coaching request took the available slot. Try again shortly." };
+    }
+    return { ok: false, code: "global_pool_exhausted", status: 402, message: "The public demonstration inference pool is currently exhausted." };
   }
 
   const row = (await db
@@ -507,63 +484,40 @@ export async function settleReservationAtomic(
   const actual =
     status === "released" ? 0 : Math.max(0, Math.round(params.actualMicros));
 
-  // Single-settlement guard prevents double-release on concurrent terminate + cron reap.
-  const rUpd = await db
-    .prepare(
-      `UPDATE reservations
-       SET status = ?, actual_micros = ?, settled_at_ms = ?, note = COALESCE(?, note)
-       WHERE reservation_id = ? AND status = 'active'`,
-    )
-    .bind(status, actual, nowMs, params.note ?? null, params.reservationId)
-    .run();
-  if (!rUpd.meta?.changes) {
-    return { ok: false };
-  }
-
-  await db
-    .prepare(
-      `UPDATE users
-       SET reserved_micros = MAX(0, reserved_micros - ?),
-           spent_micros = spent_micros + ?
-       WHERE google_sub = ?`,
-    )
-    .bind(row.reserved_micros, actual, row.google_sub)
-    .run();
-
-  await db
-    .prepare(
-      `UPDATE budget_pool
-       SET reserved_micros = MAX(0, reserved_micros - ?),
-           spent_micros = spent_micros + ?,
-           updated_at_ms = ?
-       WHERE id = 1`,
-    )
-    .bind(row.reserved_micros, actual, nowMs)
-    .run();
-
+  // Each statement sees the same active reservation until the final update.
+  const active = "EXISTS (SELECT 1 FROM reservations WHERE reservation_id = ? AND status = 'active')";
+  const statements = [
+    db.prepare(
+      `UPDATE users SET reserved_micros = MAX(0, reserved_micros - ?),
+                        spent_micros = spent_micros + ?
+       WHERE google_sub = ? AND ${active}`,
+    ).bind(row.reserved_micros, actual, row.google_sub, row.reservation_id),
+    db.prepare(
+      `UPDATE budget_pool SET reserved_micros = MAX(0, reserved_micros - ?),
+                              spent_micros = spent_micros + ?, updated_at_ms = ?
+       WHERE id = 1 AND ${active}`,
+    ).bind(row.reserved_micros, actual, nowMs, row.reservation_id),
+  ];
   if (actual > 0 || status !== "released") {
-    await db
-      .prepare(
-        `INSERT INTO usage_ledger (
-          entry_id, reservation_id, google_sub, kind, model_id,
-          input_tokens, output_tokens, thinking_tokens, cost_micros, created_at_ms, note
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .bind(
-        `led_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`,
-        row.reservation_id,
-        row.google_sub,
-        row.kind,
-        row.model_id,
-        params.inputTokens ?? 0,
-        params.outputTokens ?? 0,
-        params.thinkingTokens ?? 0,
-        actual,
-        nowMs,
-        params.note ?? null,
-      )
-      .run();
+    statements.push(db.prepare(
+      `INSERT INTO usage_ledger (
+        entry_id, reservation_id, google_sub, kind, model_id,
+        input_tokens, output_tokens, thinking_tokens, cost_micros, created_at_ms, note
+      ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${active}`,
+    ).bind(
+      `led_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`,
+      row.reservation_id, row.google_sub, row.kind, row.model_id,
+      params.inputTokens ?? 0, params.outputTokens ?? 0, params.thinkingTokens ?? 0,
+      actual, nowMs, params.note ?? null, row.reservation_id,
+    ));
   }
+  statements.push(db.prepare(
+    `UPDATE reservations
+     SET status = ?, actual_micros = ?, settled_at_ms = ?, note = COALESCE(?, note)
+     WHERE reservation_id = ? AND status = 'active'`,
+  ).bind(status, actual, nowMs, params.note ?? null, row.reservation_id));
+  const result = await db.batch(statements);
+  if (!result.at(-1)?.meta?.changes) return { ok: false };
 
   return { ok: true, reservation: { ...row, status, actual_micros: actual }, actualMicros: actual };
 }
@@ -610,27 +564,24 @@ export async function acquireDistributedLock(
   key: string,
   ttlMs: number,
   nowMs = Date.now(),
-): Promise<boolean> {
-  await db
-    .prepare("DELETE FROM oauth_states WHERE state = ? AND expires_at_ms <= ?")
-    .bind(key, nowMs)
-    .run();
-  try {
-    await db
-      .prepare(
-        `INSERT INTO oauth_states (state, nonce, code_verifier, return_to, created_at_ms, expires_at_ms)
-         VALUES (?, 'translation_lock', 'translation_lock', 'translation_lock', ?, ?)`,
-      )
-      .bind(key, nowMs, nowMs + Math.max(5_000, ttlMs))
-      .run();
-    return true;
-  } catch {
-    return false;
-  }
+): Promise<string | null> {
+  const token = crypto.randomUUID();
+  const result = await db.prepare(
+    `INSERT INTO oauth_states (state, nonce, code_verifier, return_to, created_at_ms, expires_at_ms)
+     VALUES (?, ?, 'worker_lock', 'worker_lock', ?, ?)
+     ON CONFLICT(state) DO UPDATE SET nonce = excluded.nonce,
+       created_at_ms = excluded.created_at_ms, expires_at_ms = excluded.expires_at_ms
+     WHERE oauth_states.expires_at_ms <= excluded.created_at_ms`,
+  ).bind(key, token, nowMs, nowMs + ttlMs).run();
+  return result.meta?.changes ? token : null;
 }
 
-export async function releaseDistributedLock(db: D1DatabaseLike, key: string): Promise<void> {
-  await db.prepare("DELETE FROM oauth_states WHERE state = ?").bind(key).run();
+export async function releaseDistributedLock(
+  db: D1DatabaseLike,
+  key: string,
+  token: string,
+): Promise<void> {
+  await db.prepare("DELETE FROM oauth_states WHERE state = ? AND nonce = ?").bind(key, token).run();
 }
 
 // ---------- User package library helpers ----------

@@ -4,7 +4,14 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { __clearJwksCacheForTests, mintUserSessionCookieValue, toBase64Url } from "../src/auth.ts";
-import { reapExpiredLiveSessions } from "../src/db.ts";
+import {
+  acquireDistributedLock,
+  insertUserPackage,
+  reapExpiredLiveSessions,
+  releaseDistributedLock,
+  reserveBudgetAtomic,
+  settleReservationAtomic,
+} from "../src/db.ts";
 import { handleFetch } from "../src/index.ts";
 import { requestEvidenceTranslations } from "../src/evidenceTranslation.ts";
 
@@ -28,6 +35,17 @@ function createSqliteD1() {
   raw.exec(MIGRATION_SQL);
   raw.exec(MIGRATION_0002_SQL);
   return {
+    async batch(statements) {
+      raw.exec("BEGIN");
+      try {
+        const results = statements.map((stmt) => stmt.execute());
+        raw.exec("COMMIT");
+        return results;
+      } catch (error) {
+        raw.exec("ROLLBACK");
+        throw error;
+      }
+    },
     prepare(query) {
       return {
         args: [],
@@ -45,6 +63,9 @@ function createSqliteD1() {
           return { results: stmt.all(...this.args).map((r) => ({ ...r })) };
         },
         async run() {
+          return this.execute();
+        },
+        execute() {
           const stmt = raw.prepare(query);
           const res = stmt.run(...this.args);
           return { success: true, meta: { changes: Number(res.changes || 0) } };
@@ -950,6 +971,79 @@ test("anonymous GET cache miss returns honest unavailable state with zero infere
   assert.equal(storedText, initial);
   const ledger = await env.DB.prepare("SELECT COUNT(*) AS cnt FROM usage_ledger").first();
   assert.equal(Number(ledger.cnt), 0);
+});
+
+test("private translation GET with an owner bearer does not create a D1 account", async () => {
+  const key = "private/demo-grafting-01.view.json";
+  const env = makeEnv({
+    MEDIA_BUCKET: createInMemoryBucket({ [key]: JSON.stringify(TRANSLATION_VIEW_BASE) }),
+  });
+  await createTestUserCookie(env, "private-author", "author@example.test");
+  await insertUserPackage(env.DB, {
+    package_id: "demo-grafting-01", owner_sub: "private-author", media_id: "private-media",
+    file_ext: "webm", mime_type: "video/webm", visibility: "private",
+    title: "Private grafting example", description: "", creator: "Test",
+    license_id: "CC-BY-SA-4.0", license_url: "https://creativecommons.org/licenses/by-sa/4.0/",
+    attribution_confirmed: 1, r2_view_key: key, r2_package_key: "private/package.json",
+    r2_media_key: "private/media.webm", entry_json: "{}", created_at_ms: 1,
+    updated_at_ms: 1, published_at_ms: null,
+  });
+  const url = `${ORIGIN}/api/packages/demo-grafting-01/evidence-translations/en`;
+  const noInference = () => assert.fail("GET must not call an external provider");
+  assert.equal((await handleFetch(new Request(url), env, noInference)).status, 404);
+  const bearer = new Request(url, { headers: { Authorization: `Bearer ${OWNER_TOKEN}` } });
+  assert.equal((await handleFetch(bearer, env, noInference)).status, 200);
+  const users = await env.DB.prepare("SELECT google_sub FROM users").all();
+  assert.deepEqual(users.results, [{ google_sub: "private-author" }]);
+});
+
+test("concurrent reservations and failed settlements preserve D1 balances", async () => {
+  const env = makeEnv();
+  await createTestUserCookie(env, "budget-test", "budget@example.test");
+  await env.DB.prepare("UPDATE users SET credit_limit_micros = 1000").run();
+  const params = {
+    googleSub: "budget-test", kind: "ingest", modelId: "mock-model",
+    reservedMicros: 700, durationSeconds: 30,
+  };
+  const results = await Promise.all(["one", "two"].map((reservationId) =>
+    reserveBudgetAtomic(env.DB, { ...params, reservationId })));
+  assert.equal(results.filter((result) => result.ok).length, 1);
+  assert.equal(results.find((result) => !result.ok).code, "user_credit_exhausted");
+  const reservationId = results.find((result) => result.ok).reservation.reservation_id;
+  const account = () => env.DB.prepare("SELECT reserved_micros, spent_micros FROM users").first();
+  const pool = () => env.DB.prepare("SELECT reserved_micros, spent_micros FROM budget_pool").first();
+  assert.deepEqual(await account(), { reserved_micros: 700, spent_micros: 0 });
+  assert.deepEqual(await pool(), await account());
+  await env.DB.prepare(
+    "CREATE TRIGGER fail_ledger BEFORE INSERT ON usage_ledger BEGIN SELECT RAISE(ABORT, 'test failure'); END",
+  ).run();
+  await assert.rejects(settleReservationAtomic(env.DB, { reservationId, actualMicros: 200 }), /test failure/);
+  assert.deepEqual(await account(), { reserved_micros: 700, spent_micros: 0 });
+  assert.deepEqual(await pool(), await account());
+  const row = await env.DB.prepare("SELECT status FROM reservations WHERE reservation_id = ?")
+    .bind(reservationId).first();
+  assert.equal(row.status, "active");
+  await env.DB.prepare("DROP TRIGGER fail_ledger").run();
+  const settled = await Promise.all([1, 2].map(() =>
+    settleReservationAtomic(env.DB, { reservationId, actualMicros: 200 })));
+  assert.equal(settled.filter((result) => result.ok).length, 1);
+  assert.deepEqual(await account(), { reserved_micros: 0, spent_micros: 200 });
+  assert.deepEqual(await pool(), await account());
+  assert.deepEqual((await env.DB.prepare("SELECT cost_micros FROM usage_ledger").all()).results,
+    [{ cost_micros: 200 }]);
+});
+
+test("releasing an expired lock cannot remove a replacement lease", async () => {
+  const db = createSqliteD1();
+  const first = await acquireDistributedLock(db, "txlock:one", 1000, 0);
+  assert.ok(first);
+  assert.equal(await acquireDistributedLock(db, "txlock:one", 1000, 999), null);
+  const replacement = await acquireDistributedLock(db, "txlock:one", 1000, 1000);
+  assert.ok(replacement);
+  await releaseDistributedLock(db, "txlock:one", first);
+  assert.equal(await acquireDistributedLock(db, "txlock:one", 1000, 1500), null);
+  await releaseDistributedLock(db, "txlock:one", replacement);
+  assert.ok(await acquireDistributedLock(db, "txlock:one", 1000, 1500));
 });
 
 test("owner POST evidence translation enforces auth/CSRF, meters usage, persists once, and preserves source wording", async () => {

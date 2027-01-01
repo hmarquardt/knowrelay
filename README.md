@@ -6,7 +6,7 @@
 
 KnowRelay transforms recorded or live demonstrations of human expertise into structured, evidence-backed, interactive, multilingual apprenticeships. It is an Elastic Banana application built for the **Google DeepMind New Year Virtual Hackathon 2027**.
 
-> **Status (Live Production — 2027-01-01):** Deployed to **`https://knowrelay.elasticbanana.com/`** on a dedicated Cloudflare Worker (`knowrelay`) backed by dedicated R2 storage (`knowrelay-media`) serving all three acts' real extracted knowledge packages (still labeled *preliminary, unreviewed*) and attributed WebM videos with HTTP 206 byte-range seeking. Public browsing requires no login. Optional Gemini Live coaching (`gemini-live-1`) is enabled strictly for the owner via constant-time Bearer auth + CSRF/origin checks + `$2.00` spend cap. CFLab Analytics: `as_2AOokX2wx8pDf7Y1r06oEI`. Software license remains pending explicit owner selection.
+> **Status (Live Production — 2027-01-01):** Deployed to **`https://knowrelay.elasticbanana.com/`** on a dedicated Cloudflare Worker (`knowrelay`) backed by D1 (`knowrelay-db`) and R2 (`knowrelay-media`) serving all three acts' real extracted knowledge packages (still labeled *preliminary, unreviewed*) and attributed WebM videos with HTTP 206 byte-range seeking. Public browsing requires no login. Users can sign in with Google to access budgeted Gemini coaching and video ingestion. CFLab Analytics: `as_2AOokX2wx8pDf7Y1r06oEI`. Software license remains pending explicit owner selection.
 >
 > **License:** Pending explicit owner selection (do not assume a final software license yet).
 >
