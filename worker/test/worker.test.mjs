@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -14,6 +15,21 @@ import {
 } from "../src/db.ts";
 import { handleFetch } from "../src/index.ts";
 import { requestEvidenceTranslations } from "../src/evidenceTranslation.ts";
+
+if (!crypto.DigestStream) {
+  crypto.DigestStream = class DigestStream extends WritableStream {
+    constructor(algorithm) {
+      const hash = createHash(algorithm);
+      let finish;
+      const digest = new Promise((resolve) => { finish = resolve; });
+      super({
+        write(chunk) { hash.update(chunk); },
+        close() { finish(Uint8Array.from(hash.digest()).buffer); },
+      });
+      this.digest = digest;
+    }
+  };
+}
 
 const OWNER_TOKEN = ["owner", "mock", "value", "0123456789abcdef"].join("-");
 const SESSION_SECRET = ["session", "hmac", "secret", "9876543210fedcba"].join("-");
@@ -34,6 +50,7 @@ function createSqliteD1() {
   const raw = new DatabaseSync(":memory:");
   raw.exec(MIGRATION_SQL);
   raw.exec(MIGRATION_0002_SQL);
+  raw.exec(fs.readFileSync(new URL("../migrations/0003_media_transfers.sql", import.meta.url), "utf-8"));
   return {
     async batch(statements) {
       raw.exec("BEGIN");
@@ -77,6 +94,7 @@ function createSqliteD1() {
 
 function createInMemoryBucket(initial = {}) {
   const store = new Map();
+  const pendingUploads = new Map();
   for (const [k, v] of Object.entries(initial)) {
     const bytes = typeof v === "string" ? new TextEncoder().encode(v) : v;
     store.set(k, {
@@ -89,7 +107,8 @@ function createInMemoryBucket(initial = {}) {
     async head(key) {
       const entry = store.get(key);
       if (!entry) return null;
-      return { key, size: entry.bytes.byteLength, httpMetadata: { contentType: entry.contentType } };
+      return { key, size: entry.bytes.byteLength, httpMetadata: { contentType: entry.contentType },
+        customMetadata: entry.customMetadata };
     },
     async get(key, opts) {
       const entry = store.get(key);
@@ -99,7 +118,8 @@ function createInMemoryBucket(initial = {}) {
       const slice = entry.bytes.slice(offset, offset + length);
       return {
         key,
-        size: slice.byteLength,
+        size: entry.bytes.byteLength,
+        customMetadata: entry.customMetadata,
         httpMetadata: { contentType: entry.contentType },
         body: new ReadableStream({
           start(controller) {
@@ -135,7 +155,46 @@ function createInMemoryBucket(initial = {}) {
       store.set(key, {
         bytes,
         contentType: options?.httpMetadata?.contentType || "application/octet-stream",
+      customMetadata: options?.customMetadata,
       });
+    },
+    async createMultipartUpload(key, options) {
+      const id = crypto.randomUUID();
+      pendingUploads.set(id, { key, options, chunks: new Map() });
+      return this.resumeMultipartUpload(key, id);
+    },
+    resumeMultipartUpload(key, uploadId) {
+      const lookup = () => {
+        const state = pendingUploads.get(uploadId);
+        if (!state || state.key !== key) throw new Error("No such upload (10024)");
+        return state;
+      };
+      return {
+        uploadId,
+        async uploadPart(partNumber, body) {
+          const value = new Uint8Array(body);
+          const etag = createHash("sha256").update(value).digest("hex");
+          lookup().chunks.set(partNumber, { value, etag });
+          return { partNumber, etag };
+        },
+        async complete(parts) {
+          const state = lookup();
+          const content = parts.map(({ partNumber, etag }) => {
+            const chunk = state.chunks.get(partNumber);
+            assert.equal(chunk.etag, etag);
+            return chunk.value;
+          });
+          store.set(key, {
+            bytes: Buffer.concat(content), contentType: state.options.httpMetadata.contentType,
+            customMetadata: state.options.customMetadata,
+          });
+          pendingUploads.delete(uploadId);
+        },
+        async abort() {
+          lookup();
+          pendingUploads.delete(uploadId);
+        },
+      };
     },
     async delete(keys) {
       for (const k of Array.isArray(keys) ? keys : [keys]) store.delete(k);
@@ -499,9 +558,9 @@ test("private user package isolation, explicit publish, progress sync, and owner
   const fakeFetch = async (url) => {
     const u = String(url);
     if (u.includes("/upload/v1beta/files")) {
-      return new Response("{}", { status: 200, headers: { "X-Goog-Upload-URL": "https://upload.stub/s1" } });
+      return new Response("{}", { status: 200, headers: { "X-Goog-Upload-URL": "https://generativelanguage.googleapis.com/upload/s1" } });
     }
-    if (u === "https://upload.stub/s1") {
+    if (u === "https://generativelanguage.googleapis.com/upload/s1") {
       return new Response(JSON.stringify({ file: { name: "files/f1", uri: "https://files.stub/f1", state: "ACTIVE" } }), { status: 200 });
     }
     if (u.includes(":generateContent")) {
@@ -1477,10 +1536,10 @@ test("extraction reserves upfront budget and accounts paid literal evidence tran
     if (u.includes("/upload/v1beta/files")) {
       return new Response("{}", {
         status: 200,
-        headers: { "X-Goog-Upload-URL": "https://upload.stub/tx-s1" },
+        headers: { "X-Goog-Upload-URL": "https://generativelanguage.googleapis.com/upload/tx-s1" },
       });
     }
-    if (u === "https://upload.stub/tx-s1") {
+    if (u === "https://generativelanguage.googleapis.com/upload/tx-s1") {
       return new Response(
         JSON.stringify({
           file: { name: "files/tx1", uri: "https://files.stub/tx1", state: "ACTIVE" },
@@ -1630,4 +1689,76 @@ test("extraction reserves upfront budget and accounts paid literal evidence tran
   assert.equal(ev.translations.en.literal_translation, "Simple English, you take here, look.");
   assert.match(ev.translations.en.procedural_interpretation, /simple-English graft/);
   assert.equal(ev.translations.en.provenance.prompt_version, "evidence-translation-v2");
+});
+
+test("multipart video upload resumes per part, checks assembled bytes, and retries Gemini offsets", async () => {
+  const env = makeEnv();
+  const cookie = await createTestUserCookie(env, "multipart-owner", "multipart@example.test");
+  const other = await createTestUserCookie(env, "another-owner", "another@example.test");
+  const csrf = ownerHeaders(cookie);
+  const makeRequest = (path, method, headers = csrf, body) =>
+    new Request(`${ORIGIN}${path}`, { method, headers, body });
+  const first = new Uint8Array(8 * 1024 ** 2);
+  first[0] = 48;
+  const second = new Uint8Array([11, 22, 33]);
+  const hash = (value) => createHash("sha256").update(value).digest("hex");
+  const created = await handleFetch(makeRequest("/api/create/jobs", "POST", csrf, JSON.stringify({
+    title: "Test portrait recording", creator: "Test owner", mime_type: "video/quicktime",
+    duration_seconds: 99, file_size_bytes: first.byteLength + second.byteLength,
+    sha256: hash(Buffer.concat([first, second])),
+  })), env);
+  assert.equal(created.status, 201);
+  const path = `/api/create/jobs/${(await created.json()).job.job_id}`;
+  const start = () => handleFetch(makeRequest(`${path}/upload?action=start`, "POST"), env);
+  const abort = () => handleFetch(makeRequest(`${path}/upload`, "DELETE"), env);
+  const part = (number, bytes, sha = hash(bytes)) =>
+    handleFetch(makeRequest(`${path}/upload?part=${number}`, "PUT", {
+      ...csrf, "X-KnowRelay-Part-SHA256": sha,
+    }, bytes), env);
+  assert.equal((await handleFetch(makeRequest(`${path}/upload?action=start`, "POST", ownerHeaders(other)), env)).status, 404);
+  assert.equal((await start()).status, 200);
+  assert.equal((await abort()).status, 200);
+  assert.equal((await start()).status, 200);
+  assert.equal((await part(1, second)).status, 400);
+  assert.equal((await part(1, first, hash(second))).status, 422);
+  assert.equal((await part(1, first)).status, 200);
+  assert.deepEqual((await (await start()).json()).received, [1]);
+  const finish = () => handleFetch(makeRequest(`${path}/upload?action=complete`, "POST"), env);
+  assert.equal((await finish()).status, 409);
+  assert.equal((await part(2, second)).status, 200);
+  assert.equal((await finish()).status, 200);
+  assert.equal((await (await finish()).json()).complete, true);
+  const r2Media = await handleFetch(makeRequest(`${path}/media`, "GET", { Cookie: cookie, Range: "bytes=0-1" }), env);
+  assert.equal(r2Media.status, 206);
+  assert.equal(r2Media.headers.get("content-type"), "video/quicktime");
+  assert.deepEqual([...new Uint8Array(await r2Media.arrayBuffer())], [48, 0]);
+
+  const upstream = "https://generativelanguage.googleapis.com/upload/mock-multipart";
+  let attempts = 0;
+  const uploads = [];
+  const fakeGemini = async (url, init) => {
+    const headers = new Headers(init.headers);
+    const cmd = headers.get("X-Goog-Upload-Command");
+    if (cmd === "start") {
+      assert.equal(headers.get("X-Goog-Upload-Header-Content-Type"), "video/mov");
+      return new Response(null, { headers: { "X-Goog-Upload-URL": upstream } });
+    }
+    assert.equal(url, upstream);
+    if (cmd === "query") {
+      return new Response(null, { headers: { "X-Goog-Upload-Size-Received": first.byteLength.toString() } });
+    }
+    const body = new Uint8Array(await new Response(init.body).arrayBuffer());
+    uploads.push([cmd, headers.get("X-Goog-Upload-Offset"), body.byteLength, hash(body)]);
+    attempts += 1;
+    if (attempts === 1) return new Response(null, { status: 503 });
+    return Response.json({ file: { name: "files/test", uri: upstream, state: "ACTIVE" } });
+  };
+  const transfer = () => handleFetch(makeRequest(`${path}/gemini-upload`, "POST"), env, fakeGemini);
+  assert.equal((await transfer()).status, 502);
+  assert.equal((await (await transfer()).json()).state, "ACTIVE");
+  assert.deepEqual(uploads, [
+    ["upload", "0", first.byteLength, hash(first)],
+    ["upload, finalize", String(first.byteLength), second.byteLength, hash(second)],
+  ]);
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) AS n FROM usage_ledger").first()).n, 0);
 });

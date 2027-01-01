@@ -1,6 +1,11 @@
 import { fetchAuthState, formatUsd, signInWithGoogleUrl, signOut, type AuthState } from "../lib/authClient";
 import { GOOGLE_G_SVG, initChrome, renderFooter, renderHeader } from "../lib/brand";
 import { escapeHtml, formatMs } from "../lib/format";
+import {
+  estimateOutputRange, formatVideoBytes, inspectVideo, MAX_DURATION_SECONDS, MAX_VIDEO_BYTES,
+  prepareVideo, videoMime, type OptimizedVideo, type VideoInfo, type VideoMime, type VideoPreset,
+} from "../lib/videoPreparation";
+import { discardUpload, transferToGemini, TransferError, uploadVideo } from "../lib/videoUpload";
 
 const LICENSE_PRESETS: Record<string, string> = {
   "CC-BY-SA-4.0": "https://creativecommons.org/licenses/by-sa/4.0/",
@@ -10,51 +15,30 @@ const LICENSE_PRESETS: Record<string, string> = {
   "All-Rights-Reserved": "https://knowrelay.elasticbanana.com/about/",
 };
 
-const MAX_BYTES = 52_428_800; // 50 MiB
-const MAX_DURATION_S = 300; // 5 min
-
-interface FileInspection {
+interface FileInspection extends VideoInfo {
   file: File;
-  mimeType: "video/webm" | "video/mp4";
-  durationSeconds: number;
-  width: number;
-  height: number;
-  sha256: string;
+  mimeType: VideoMime;
+  optimization?: { preset: VideoPreset; source: VideoInfo; sourceMimeType: VideoMime; sourceBytes: number };
 }
 
-async function computeSha256Hex(file: File): Promise<string> {
-  const buf = await file.arrayBuffer();
-  const digest = await crypto.subtle.digest("SHA-256", buf);
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+const RESUME_KEY = "knowrelay-pending-video-upload";
+
+function readPending(key: string): { jobId: string; signature: string } | null {
+  try {
+    const saved = localStorage.getItem(key);
+    return saved ? JSON.parse(saved) : null;
+  } catch {
+    return null;
+  }
 }
 
-function inspectVideoMetadata(file: File): Promise<{ durationSeconds: number; width: number; height: number }> {
-  return new Promise((resolve, reject) => {
-    const objUrl = URL.createObjectURL(file);
-    const v = document.createElement("video");
-    v.preload = "metadata";
-    v.muted = true;
-    const cleanup = () => {
-      URL.revokeObjectURL(objUrl);
-      v.removeAttribute("src");
-    };
-    v.onloadedmetadata = () => {
-      const d = Number(v.duration);
-      const w = Number(v.videoWidth || 0);
-      const h = Number(v.videoHeight || 0);
-      cleanup();
-      if (!Number.isFinite(d) || d <= 0) {
-        reject(new Error("Could not read a valid duration from this video file."));
-        return;
-      }
-      resolve({ durationSeconds: d, width: w, height: h });
-    };
-    v.onerror = () => {
-      cleanup();
-      reject(new Error("Your browser could not inspect this video. Use a standard WebM or MP4 file."));
-    };
-    v.src = objUrl;
-  });
+function savePending(key: string, value: ReturnType<typeof readPending>): void {
+  try {
+    if (value) localStorage.setItem(key, JSON.stringify(value));
+    else localStorage.removeItem(key);
+  } catch {
+    // The current page can still resume if browser storage is unavailable.
+  }
 }
 
 type StepStatus = "pending" | "active" | "done" | "error";
@@ -93,9 +77,34 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
               <h2>1. Video &amp; Attribution</h2>
 
               <div class="live-field">
-                <label for="video-file-input">Demonstration video (WebM or MP4 · max 50 MB / 5 min)</label>
-                <input type="file" id="video-file-input" accept="video/webm,video/mp4,.webm,.mp4" required />
-                <p id="file-inspect-summary" class="muted">No file selected yet.</p>
+                <label for="video-file-input">Demonstration video (MP4, MOV or WebM · up to 5 min)</label>
+                <input type="file" id="video-file-input" accept="video/webm,video/mp4,video/quicktime,.webm,.mp4,.mov" required />
+                <p id="file-inspect-summary" class="muted" role="status">No file selected yet.</p>
+                <fieldset id="video-preparation" hidden>
+                  <legend>Video quality</legend>
+                  <label><input type="radio" name="video-quality" value="optimize" checked />
+                    Optimize <strong>· Recommended</strong> · up to 1080p</label>
+                  <label><input type="radio" name="video-quality" value="smaller" />
+                    Smaller file · up to 720p</label>
+                  <label><input type="radio" name="video-quality" value="original" />
+                    Original quality · upload unchanged</label>
+                  <p id="optimization-estimate" class="muted"></p>
+                  <div class="act-actions">
+                    <button type="button" class="btn btn-sm" id="prepare-video">Optimize locally</button>
+                    <button type="button" class="btn btn-sm" id="cancel-optimization" hidden>Cancel optimization</button>
+                    <button type="button" class="btn btn-sm" id="accept-optimization" hidden>Use optimized video</button>
+                  </div>
+                  <progress id="optimization-progress" aria-label="Video optimization" max="100" hidden></progress>
+                  <p id="optimization-status" class="muted" role="status">Optimization runs on this device and uses no AI credits.</p>
+                  <video id="optimization-preview" aria-label="Video preview" controls playsinline preload="metadata" hidden></video>
+                  <a class="btn btn-sm" id="download-optimized" hidden>Download optimized copy</a>
+                  <p class="muted"><a href="/about/#browser-video">FFmpeg license and source</a></p>
+                </fieldset>
+              </div>
+
+              <div class="act-actions" id="upload-actions" hidden>
+                <button type="button" class="btn btn-sm" id="pause-video-upload" hidden>Pause transfer</button>
+                <button type="button" class="btn btn-sm" id="discard-video-upload" hidden>Cancel and discard transfer</button>
               </div>
 
               <div class="create-grid-2">
@@ -268,6 +277,30 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
   const stepsListEl = root.querySelector<HTMLElement>("#progress-steps-list")!;
   const resultSlot = root.querySelector<HTMLElement>("#extract-result-slot")!;
 
+  const prep = root.querySelector<HTMLFieldSetElement>("#video-preparation")!;
+  const prepButton = root.querySelector<HTMLButtonElement>("#prepare-video")!;
+  const cancelPrep = root.querySelector<HTMLButtonElement>("#cancel-optimization")!;
+  const acceptPrep = root.querySelector<HTMLButtonElement>("#accept-optimization")!;
+  const prepStatus = root.querySelector<HTMLElement>("#optimization-status")!;
+  const prepEstimate = root.querySelector<HTMLElement>("#optimization-estimate")!;
+  const prepProgress = root.querySelector<HTMLProgressElement>("#optimization-progress")!;
+  const preview = root.querySelector<HTMLVideoElement>("#optimization-preview")!;
+  const download = root.querySelector<HTMLAnchorElement>("#download-optimized")!;
+  const uploadActions = root.querySelector<HTMLElement>("#upload-actions")!;
+  const pauseUpload = root.querySelector<HTMLButtonElement>("#pause-video-upload")!;
+  const discard = root.querySelector<HTMLButtonElement>("#discard-video-upload")!;
+  let maxBytes = MAX_VIDEO_BYTES;
+  let original: FileInspection | null = null;
+  let selected: { file: File; mimeType: VideoMime } | null = null;
+  let optimized: { result: OptimizedVideo; preset: VideoPreset } | null = null;
+  let previewUrl: string | null = null;
+  let inspectionController: AbortController | null = null;
+  let optimizationController: AbortController | null = null;
+  let transferController: AbortController | null = null;
+  let pendingKey = RESUME_KEY;
+  let pending: ReturnType<typeof readPending> = null;
+  let estimateSequence = 0;
+
   let authState: AuthState = {
     authenticated: false,
     google_configured: false,
@@ -327,8 +360,13 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
 
   function updateButtons(): void {
     const paused = Boolean(authState.pool?.inference_paused);
-    estimateBtn.disabled = !unlocked || !inspected || running;
-    submitBtn.disabled = !unlocked || !inspected || running || paused || !lastEstimateSufficient;
+    estimateBtn.disabled = !unlocked || !inspected || running || Boolean(optimizationController);
+    submitBtn.disabled = estimateBtn.disabled || paused || !lastEstimateSufficient;
+    fileInput.disabled = running;
+    prep.disabled = running;
+    pauseUpload.hidden = !transferController;
+    discard.hidden = !pending || running;
+    uploadActions.hidden = pauseUpload.hidden && discard.hidden;
   }
 
   function renderAccessPanel(): void {
@@ -398,6 +436,9 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
 
   async function runEstimate(): Promise<void> {
     if (!unlocked || !inspected) return;
+    const estimateId = ++estimateSequence;
+    lastEstimateSufficient = false;
+    updateButtons();
     showError(null);
     estimateBox.innerHTML = `<p class="muted">Calculating conservative cost estimate…</p>`;
     try {
@@ -442,6 +483,7 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
         message?: string;
         error?: string;
       };
+      if (estimateId !== estimateSequence) return;
       if (!res.ok || !data.estimate || !data.budget) {
         lastEstimateSufficient = false;
         estimateBox.innerHTML = `<p class="access-error">${escapeHtml(data.message || data.error || `HTTP ${res.status}`)}</p>`;
@@ -477,59 +519,214 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
       `;
       updateButtons();
     } catch {
+      if (estimateId !== estimateSequence) return;
       lastEstimateSufficient = false;
       estimateBox.innerHTML = `<p class="access-error">Network error fetching estimate.</p>`;
       updateButtons();
     }
   }
 
+  function selectedPreset(): VideoPreset | "original" {
+    const value = prep.querySelector<HTMLInputElement>('input[name="video-quality"]:checked')?.value;
+    return value === "smaller" || value === "original" ? value : "optimize";
+  }
+
+  function updatePreparation(): void {
+    const preset = selectedPreset();
+    if (!selected) return;
+    prepButton.textContent = preset === "original" ?
+      (original ? "Use original video" : "Inspect original with FFmpeg") : "Optimize locally";
+    prepButton.disabled = Boolean(optimizationController);
+    cancelPrep.hidden = !optimizationController;
+    acceptPrep.hidden = !optimized || Boolean(optimizationController);
+    if (preset === "original") {
+      prepEstimate.textContent = `Original size: ${formatVideoBytes(selected.file.size)}.`;
+    } else if (original) {
+      const [low, high] = estimateOutputRange(original, preset);
+      prepEstimate.textContent = `Estimated output: ${formatVideoBytes(low)}–${formatVideoBytes(high)}. Size varies with motion and detail.`;
+    } else {
+      prepEstimate.textContent = "A size estimate needs readable source dimensions and duration.";
+    }
+  }
+
+  function showPreview(file: File, readyToDownload = false): void {
+    preview.pause();
+    preview.removeAttribute("src");
+    preview.load();
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = URL.createObjectURL(file);
+    preview.src = previewUrl;
+    preview.hidden = false;
+    download.hidden = !readyToDownload;
+    if (readyToDownload) {
+      download.href = previewUrl;
+      download.download = file.name;
+    } else {
+      download.removeAttribute("href");
+    }
+  }
+
+  function chooseVideo(video: FileInspection): void {
+    estimateSequence += 1;
+    lastEstimateSufficient = false;
+    inspected = video;
+    fileSummary.textContent = `${video.file.name} · ${formatMs(video.durationSeconds * 1000)} · ${video.width}×${video.height} · ${formatVideoBytes(video.file.size)}`;
+    if (video.audioPresent !== undefined) audioCheck.checked = video.audioPresent;
+    updateButtons();
+    if (unlocked) void runEstimate();
+  }
+
   fileInput.addEventListener("change", async () => {
+    inspectionController?.abort();
+    optimizationController?.abort();
+    optimizationController = null;
     showError(null);
-    inspected = null;
+    selected = original = inspected = null;
+    optimized = null;
+    estimateSequence += 1;
     lastEstimateSufficient = false;
     resultSlot.innerHTML = "";
+    prep.hidden = true;
+    preview.hidden = true;
+    preview.removeAttribute("src");
+    preview.load();
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = null;
+    download.hidden = acceptPrep.hidden = prepProgress.hidden = true;
+    updateButtons();
+
     const file = fileInput.files?.[0];
     if (!file) {
       fileSummary.textContent = "No file selected yet.";
-      updateButtons();
       return;
     }
-    const lower = file.name.toLowerCase();
-    const mimeType: "video/webm" | "video/mp4" | null =
-      file.type === "video/mp4" || lower.endsWith(".mp4")
-        ? "video/mp4"
-        : file.type === "video/webm" || lower.endsWith(".webm")
-          ? "video/webm"
-          : null;
+    const mimeType = videoMime(file);
     if (!mimeType) {
-      fileSummary.textContent = "Unsupported format — please choose a .webm or .mp4 file.";
-      updateButtons();
+      fileSummary.textContent = "Choose a WebM, MP4 or MOV file.";
       return;
     }
-    if (file.size > MAX_BYTES) {
-      fileSummary.textContent = `File is ${(file.size / (1024 * 1024)).toFixed(1)} MB (limit: 50 MB).`;
-      updateButtons();
+    if (file.size <= 0 || file.size > maxBytes) {
+      fileSummary.textContent = `Choose a recording between 1 byte and ${formatVideoBytes(maxBytes)}.`;
       return;
     }
-    fileSummary.textContent = "Inspecting duration, dimensions, and SHA-256 fingerprint…";
+    const controller = new AbortController();
+    inspectionController = controller;
+    fileSummary.textContent = `Inspecting ${formatVideoBytes(file.size)} recording…`;
+    if (!titleInput.value.trim()) {
+      titleInput.value = file.name.replace(/\.(webm|mp4|mov)$/i, "").replace(/[_-]+/g, " ");
+    }
     try {
-      const [meta, sha256] = await Promise.all([inspectVideoMetadata(file), computeSha256Hex(file)]);
-      if (meta.durationSeconds > MAX_DURATION_S) {
-        fileSummary.textContent = `Duration is ${formatMs(meta.durationSeconds * 1000)} (limit: 05:00). Trim the clip first.`;
-        updateButtons();
+      const info = await inspectVideo(file, controller.signal);
+      if (controller.signal.aborted) return;
+      if (info.durationSeconds > MAX_DURATION_SECONDS) {
+        fileSummary.textContent = "The recording is longer than five minutes. Trim it before uploading.";
         return;
       }
-      inspected = { file, mimeType, ...meta, sha256 };
-      fileSummary.innerHTML = `<strong>${escapeHtml(file.name)}</strong> · ${formatMs(meta.durationSeconds * 1000)} · ${meta.width}×${meta.height} · ${(file.size / (1024 * 1024)).toFixed(2)} MB · SHA-256 <span class="mono">${sha256.slice(0, 12)}…</span>`;
-      if (!titleInput.value.trim()) {
-        titleInput.value = file.name.replace(/\.(webm|mp4)$/i, "").replace(/[_-]+/g, " ");
+      selected = { file, mimeType };
+      original = { ...info, ...selected };
+      chooseVideo(original);
+      prepStatus.textContent = "Original selected for upload. Optimize on this device to reduce transfer size.";
+      showPreview(file);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      selected = { file, mimeType };
+      fileSummary.textContent = error instanceof Error ? error.message : "Could not inspect the video.";
+      prepStatus.textContent = "Local optimization will inspect the recording before encoding.";
+    }
+    prep.hidden = false;
+    updatePreparation();
+  });
+
+  prep.addEventListener("change", updatePreparation);
+  cancelPrep.addEventListener("click", () => optimizationController?.abort());
+  prepButton.addEventListener("click", async () => {
+    const preset = selectedPreset();
+    const input = selected;
+    if (!input || optimizationController) return;
+    if (preset === "original" && original) {
+      optimized = null;
+      chooseVideo(original);
+      showPreview(original.file);
+      prepStatus.textContent = "The original recording will be uploaded unchanged.";
+      updatePreparation();
+      return;
+    }
+    const controller = new AbortController();
+    optimizationController = controller;
+    optimized = null;
+    prepProgress.hidden = false;
+    prepProgress.removeAttribute("value");
+    prepStatus.textContent = "Loading the local encoder…";
+    updatePreparation();
+    updateButtons();
+    try {
+      const result = await prepareVideo({ file: input.file, task: preset === "original" ? "inspect" : preset }, controller.signal, (event) => {
+        if (event.phase === "encoding") {
+          const percent = Math.floor((event.fraction || 0) * 100);
+          prepProgress.value = percent;
+          if (percent % 10 === 0) prepStatus.textContent = `Encoding on this device… ${percent}%`;
+        }
+      });
+      if (controller.signal.aborted || selected !== input || typeof result === "string") return;
+      if (!("file" in result)) {
+        original = { ...result, ...input };
+        chooseVideo(original);
+        showPreview(original.file);
+        prepStatus.textContent = "FFmpeg read the metadata. The original will be uploaded unchanged.";
+        return;
       }
-      updateButtons();
-      if (unlocked) void runEstimate();
-    } catch (err) {
-      fileSummary.textContent = err instanceof Error ? err.message : "Could not inspect video.";
+      if (preset === "original") return;
+      original = { ...result.source, ...input };
+      optimized = { result, preset };
+      showPreview(result.file, true);
+      const sizeNote = result.file.size >= input.file.size ? " The original is smaller for this recording." : "";
+      prepStatus.textContent = `Optimized preview: ${formatVideoBytes(result.file.size)} from ${formatVideoBytes(input.file.size)} · ${result.info.width}×${result.info.height} · ${(result.elapsedMs / 1000).toFixed(1)}s.${result.toneMapped ? " HDR was converted to SDR." : ""}${sizeNote} Review the preview before accepting it.`;
+    } catch (error) {
+      if (selected !== input) return;
+      prepStatus.textContent = controller.signal.aborted ? "Optimization cancelled." :
+        (error instanceof Error ? error.message : "Optimization failed on this device.");
+      if (original) prepStatus.textContent += " You can upload the original recording.";
+    } finally {
+      if (optimizationController === controller) {
+        optimizationController = null;
+        prepProgress.hidden = true;
+        updatePreparation();
+        updateButtons();
+      }
+    }
+  });
+  acceptPrep.addEventListener("click", () => {
+    if (!optimized || !selected || !original) return;
+    const { result, preset } = optimized;
+    chooseVideo({
+      ...result.info, file: result.file, mimeType: "video/mp4",
+      optimization: { preset, source: original, sourceBytes: selected.file.size, sourceMimeType: selected.mimeType },
+    });
+    prepStatus.textContent = `The ${formatVideoBytes(result.file.size)} optimized copy will be uploaded.`;
+  });
+  pauseUpload.addEventListener("click", () => transferController?.abort());
+  discard.addEventListener("click", async () => {
+    if (!pending || running) return;
+    discard.disabled = true;
+    try {
+      await discardUpload(pending.jobId, AbortSignal.timeout(30_000));
+      pending = null;
+      savePending(pendingKey, null);
+      setStep("upload", "pending", "Pending transfer discarded.");
+    } catch (error) {
+      if (error instanceof TransferError && error.status === 404) {
+        pending = null;
+        savePending(pendingKey, null);
+      } else showError(error instanceof Error ? error.message : "Could not discard the transfer.");
+    } finally {
+      discard.disabled = false;
       updateButtons();
     }
+  });
+  window.addEventListener("pagehide", () => {
+    inspectionController?.abort();
+    optimizationController?.abort();
+    transferController?.abort();
   });
 
   [modelSelect, resSelect, audioCheck, sourceLangSelect].forEach((el) => {
@@ -571,77 +768,73 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
     }, 1000);
 
     let activeJobId: string | null = null;
+    const transfer = new AbortController();
+    transferController = transfer;
+    const chosen = inspected;
+    updateButtons();
     try {
-      // Step 1: Create job + upload bytes to R2
-      setStep("upload", "active", "Creating draft job and uploading video bytes…");
-      const createRes = await fetch("/api/create/jobs", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json", "X-KnowRelay-CSRF": "1" },
-        body: JSON.stringify({
-          title,
-          description: descInput.value.trim() || title,
-          creator,
-          source_url: sourceUrlInput.value.trim(),
-          license_id: licenseId,
-          license_url: licenseUrlInput.value.trim(),
-          provenance_notes: provenanceInput.value.trim(),
-          third_party_rights_notes: rightsInput.value.trim(),
-          domain_context: domainInput.value.trim(),
-          source_language: sourceLangSelect.value,
-          target_languages: getSelectedTargetLanguages(),
-          model_id: modelSelect.value,
-          media_resolution: resSelect.value,
-          fps: 1.0,
-          duration_seconds: inspected.durationSeconds,
-          width: inspected.width,
-          height: inspected.height,
-          audio_present: audioCheck.checked,
-          mime_type: inspected.mimeType,
-          file_size_bytes: inspected.file.size,
-          sha256: inspected.sha256,
-        }),
+      setStep("upload", "active", "Hashing the selected upload on this device…");
+      const sha256 = await prepareVideo({ file: chosen.file, task: "hash" }, transfer.signal, () => {});
+      if (typeof sha256 !== "string") throw new Error("Could not hash the selected recording.");
+      const info = chosen.optimization;
+      const body = JSON.stringify({
+        title, description: descInput.value.trim() || title, creator,
+        source_url: sourceUrlInput.value.trim(), license_id: licenseId,
+        license_url: licenseUrlInput.value.trim(), provenance_notes: provenanceInput.value.trim(),
+        third_party_rights_notes: rightsInput.value.trim(), domain_context: domainInput.value.trim(),
+        source_language: sourceLangSelect.value, target_languages: getSelectedTargetLanguages(),
+        model_id: modelSelect.value, media_resolution: resSelect.value, fps: 1.0,
+        duration_seconds: chosen.durationSeconds, width: chosen.width, height: chosen.height,
+        audio_present: audioCheck.checked, mime_type: chosen.mimeType,
+        file_size_bytes: chosen.file.size, sha256,
+        ...(info ? { video_optimization: { preset: info.preset, sourceBytes: info.sourceBytes,
+          sourceWidth: info.source.width, sourceHeight: info.source.height, sourceMimeType: info.sourceMimeType } } : {}),
       });
-      const createdData = (await createRes.json().catch(() => ({}))) as {
-        job?: { job_id: string };
-        message?: string;
-        error?: string;
-      };
-      if (!createRes.ok || !createdData.job?.job_id) {
-        throw new Error(createdData.message || createdData.error || `Create failed (HTTP ${createRes.status})`);
+      const signature = Array.from(new Uint8Array(await crypto.subtle.digest(
+        "SHA-256", new TextEncoder().encode(body),
+      )), (byte) => byte.toString(16).padStart(2, "0")).join("");
+      if (pending && pending.signature !== signature) {
+        throw new Error("To resume, select the same video and settings. Cancel and discard the pending transfer to start a different one.");
       }
-      activeJobId = createdData.job.job_id;
 
-      const putRes = await fetch(`/api/create/jobs/${encodeURIComponent(activeJobId)}/media`, {
-        method: "PUT",
-        credentials: "same-origin",
-        headers: {
-          "X-KnowRelay-CSRF": "1",
-          "Content-Type": inspected.mimeType,
-        },
-        body: inspected.file,
-      });
-      if (!putRes.ok) {
-        throw new Error(`Video upload failed (HTTP ${putRes.status}).`);
+      async function createDraft(): Promise<string> {
+        const res = await fetch("/api/create/jobs", {
+          method: "POST", credentials: "same-origin", signal: transfer.signal,
+          headers: { "Content-Type": "application/json", "X-KnowRelay-CSRF": "1" },
+          body,
+        });
+        const data = await res.json().catch(() => ({})) as {
+          job?: { job_id: string }; message?: string; error?: string;
+        };
+        if (!res.ok || !data.job?.job_id) {
+          throw new Error(data.message || data.error || `Could not create draft (HTTP ${res.status}).`);
+        }
+        pending = { jobId: data.job.job_id, signature };
+        savePending(pendingKey, pending);
+        return data.job.job_id;
       }
-      setStep("upload", "done", `Uploaded ${(inspected.file.size / (1024 * 1024)).toFixed(2)} MB to temporary storage.`);
 
-      // Step 2: Gemini Files API resumable upload
-      setStep("gemini_up", "active", "Streaming video to Gemini Files API…");
-      const guRes = await fetch(`/api/create/jobs/${encodeURIComponent(activeJobId)}/gemini-upload`, {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "X-KnowRelay-CSRF": "1" },
-      });
-      const guData = (await guRes.json().catch(() => ({}))) as { state?: string; error?: string };
-      if (!guRes.ok) {
-        throw new Error(guData.error || `Gemini upload failed (HTTP ${guRes.status}).`);
+      const reportUpload = ({ bytes, total }: { bytes: number; total: number }) =>
+        setStep("upload", "active", `${formatVideoBytes(bytes)} of ${formatVideoBytes(total)} transferred. Verifying when complete…`);
+      activeJobId = pending?.jobId ?? await createDraft();
+      try {
+        await uploadVideo(activeJobId, chosen.file, transfer.signal, reportUpload);
+      } catch (error) {
+        if (!(error instanceof TransferError) || error.status !== 404 || error.code !== "job_not_found") throw error;
+        activeJobId = await createDraft();
+        await uploadVideo(activeJobId, chosen.file, transfer.signal, reportUpload);
       }
-      setStep("gemini_up", "done", `Transferred (initial state: ${guData.state || "PROCESSING"}).`);
+      setStep("upload", "done", `Uploaded and verified ${formatVideoBytes(chosen.file.size)}.`);
+
+      setStep("gemini_up", "active", "Transferring the verified video in chunks…");
+      let fileState = await transferToGemini(activeJobId, chosen.file.size, transfer.signal, ({ bytes, total }) =>
+        setStep("gemini_up", "active", `${formatVideoBytes(bytes)} of ${formatVideoBytes(total)} transferred to Gemini.`));
+      transferController = null;
+      updateButtons();
+      setStep("gemini_up", "done", `Transferred (initial state: ${fileState}).`);
 
       // Step 3: Poll actual Gemini processing state until ACTIVE
       setStep("gemini_proc", "active", "Waiting for Gemini to process video frames & audio…");
-      let fileState = guData.state || "PROCESSING";
       const pollDeadline = Date.now() + 180_000;
       let pollCount = 0;
       while (fileState === "PROCESSING") {
@@ -691,6 +884,8 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
         `${extData.counts?.actions || 0} steps, ${extData.counts?.evidence || 0} evidence links · ${totalTok.toLocaleString()} tokens · $${(extData.usage?.conservative_cost_usd || 0).toFixed(4)}.`,
       );
       setStep("review", "done", "Draft generated. Save privately to My Library or publish with attribution.");
+      pending = null;
+      savePending(pendingKey, null);
 
       resultSlot.innerHTML = `
         <div class="notice notice-success">
@@ -705,20 +900,30 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
       renderAccessPanel();
       void runEstimate();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Processing failed.";
+      const msg = transfer.signal.aborted ? "Transfer paused. Submit again with the same video and settings to resume." :
+        err instanceof Error ? err.message : "Processing failed.";
       const active = steps.find((s) => s.status === "active");
       if (active) setStep(active.id, "error", msg);
       showError(msg);
     } finally {
       window.clearInterval(timer);
+      transferController = null;
       running = false;
       updateButtons();
     }
   });
 
   renderSteps();
+  void fetch("/api/create/limits").then((res) => res.ok ? res.json() : null).then((limits) => {
+    if (Number.isSafeInteger(limits?.max_upload_bytes) && limits.max_upload_bytes > 0) maxBytes = limits.max_upload_bytes;
+  }).catch(() => {});
   authState = await fetchAuthState();
   unlocked = authState.authenticated;
+  if (authState.user) {
+    const account = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(authState.user.sub));
+    pendingKey += Array.from(new Uint8Array(account), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    pending = readPending(pendingKey);
+  }
   renderAccessPanel();
   updateButtons();
 }

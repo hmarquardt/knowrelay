@@ -606,6 +606,14 @@ export function localDevStudioPlugin(): Plugin {
           return;
         }
 
+        if (/^\/video-tools\/ffmpeg\/0\.12\.10\/ffmpeg-core\.(js|wasm)$/.test(pathname)) {
+          const file = path.join(REPO_ROOT, "app/node_modules/@ffmpeg/core/dist/esm", path.basename(pathname));
+          if (!fs.existsSync(file)) return next();
+          res.setHeader("Content-Type", file.endsWith(".wasm") ? "application/wasm" : "text/javascript");
+          fs.createReadStream(file).pipe(res);
+          return;
+        }
+
         if (pathname.startsWith("/local-media/")) {
           const mediaId = pathname.slice("/local-media/".length).replace(/\/$/, "");
           const entry = resolveLocalMedia(mediaId);

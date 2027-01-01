@@ -92,10 +92,23 @@ import {
   type EvidenceTranslationEntry,
 } from "./evidenceTranslation.ts";
 
+import {
+  abortGeminiTransfer, abortMediaParts, forgetTransfer, MediaTransferError, sendVideoToGemini, uploadMediaParts,
+  videoUploadLimit, type UploadedPart,
+} from "./mediaTransfers.ts";
+
+interface R2MultipartLike {
+  uploadId: string;
+  uploadPart(part: number, value: ArrayBuffer | ArrayBufferView): Promise<UploadedPart>;
+  complete(parts: UploadedPart[]): Promise<unknown>;
+  abort(): Promise<void>;
+}
+
 export interface R2ObjectLike {
   key: string;
   size: number;
   httpEtag?: string;
+  customMetadata?: Record<string, string>;
   httpMetadata?: { contentType?: string };
 }
 
@@ -113,9 +126,13 @@ export interface R2BucketLike {
   put(
     key: string,
     value: ReadableStream | ArrayBuffer | ArrayBufferView | string | Blob | null,
-    options?: { httpMetadata?: { contentType?: string } },
+    options?: { httpMetadata?: { contentType?: string }; sha256?: string },
   ): Promise<unknown>;
   delete(keys: string | string[]): Promise<void>;
+  createMultipartUpload(
+    key: string, options: { httpMetadata: { contentType: string }; customMetadata: Record<string, string> },
+  ): Promise<R2MultipartLike>;
+  resumeMultipartUpload(key: string, uploadId: string): R2MultipartLike;
 }
 
 export interface Env {
@@ -133,6 +150,7 @@ export interface Env {
   KNOWRELAY_OWNER_EMAIL?: string;
   KNOWRELAY_LIVE_MAX_SPEND_USD?: string;
   KNOWRELAY_INGEST_MAX_SPEND_USD?: string;
+  KNOWRELAY_MAX_UPLOAD_BYTES?: string;
   KNOWLEDGE_PACKAGES_JSON?: string;
   MEDIA_MANIFESTS_JSON?: string;
 }
@@ -140,7 +158,7 @@ export interface Env {
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{2,80}$/;
 const JOB_ID_RE = /^job_[a-f0-9]{16}$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
-const MAX_UPLOAD_BYTES = 52_428_800; // 50 MiB
+const LEGACY_MAX_UPLOAD_BYTES = 52_428_800; // Compatibility for older browser builds.
 const MAX_VIDEO_DURATION_S = 300; // 5 min
 const PACKAGES_INDEX_KEY = "packages/index.json";
 
@@ -239,10 +257,11 @@ interface CreateJobRecord {
   width: number | null;
   height: number | null;
   audio_present: boolean;
-  mime_type: "video/webm" | "video/mp4";
+  mime_type: "video/webm" | "video/mp4" | "video/quicktime";
   file_ext: "webm" | "mp4";
   file_size_bytes: number;
   sha256: string;
+  verified_upload?: boolean;
   estimated_cost_usd: number;
   actual_cost_usd?: number;
   tokens?: { input_tokens: number; output_tokens: number; thinking_tokens: number };
@@ -255,6 +274,34 @@ interface CreateJobRecord {
 
 export function __resetLiveBrokerStateForTests(): void {
   // Legacy test hook preserved; state now lives durably in D1.
+}
+
+function videoExtension(mimeType: string): "webm" | "mp4" | "mov" {
+  return mimeType === "video/quicktime" ? "mov" : mimeType === "video/mp4" ? "mp4" : "webm";
+}
+
+function providerDurationSeconds(value: string | undefined): number {
+  return typeof value === "string" && /^\d+(?:\.\d+)?s$/.test(value) ? Number(value.slice(0, -1)) : 0;
+}
+
+function describeLocalOptimization(
+  provenance: string,
+  raw: unknown,
+  output: { width: number; height: number; bytes: number },
+): string {
+  if (!raw || typeof raw !== "object") return provenance;
+  const { preset, sourceBytes, sourceWidth, sourceHeight, sourceMimeType } = raw as Record<string, unknown>;
+  if ((preset !== "optimize" && preset !== "smaller") ||
+      typeof sourceBytes !== "number" || !Number.isSafeInteger(sourceBytes) || sourceBytes <= 0 ||
+      typeof sourceWidth !== "number" || !Number.isSafeInteger(sourceWidth) || sourceWidth <= 0 ||
+      typeof sourceHeight !== "number" || !Number.isSafeInteger(sourceHeight) || sourceHeight <= 0 ||
+      (sourceMimeType !== "video/mp4" && sourceMimeType !== "video/webm" && sourceMimeType !== "video/quicktime")) {
+    return provenance;
+  }
+  return `${provenance} Uploader-reported local optimization using FFmpeg WebAssembly ` +
+    `(${preset} preset): ${sourceMimeType}, ${sourceWidth}×${sourceHeight}, ${sourceBytes} bytes ` +
+    `to H.264/AAC MP4, ${output.width}×${output.height}, ${output.bytes} bytes. ` +
+    "The media digest identifies the uploaded rendition.";
 }
 
 function getSigningSecret(env: Env): string {
@@ -286,12 +333,14 @@ export function applySecurityHeaders(
     noIndex?: boolean;
     learnRoute?: boolean;
     createRoute?: boolean;
+    wasmWorker?: boolean;
   },
 ): Response {
   const headers = new Headers(response.headers);
   headers.set(
     "Content-Security-Policy",
-    options.learnRoute ? LEARN_CSP : options.createRoute ? CREATE_CSP : DEFAULT_CSP,
+    options.wasmWorker ? DEFAULT_CSP.replace("script-src 'self'", "script-src 'self' 'wasm-unsafe-eval'") :
+      options.learnRoute ? LEARN_CSP : options.createRoute ? CREATE_CSP : DEFAULT_CSP,
   );
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("X-Frame-Options", "DENY");
@@ -775,6 +824,28 @@ export async function handleFetch(
   const path = url.pathname;
   const learn = isLearnRoute(path);
   const create = isCreateRoute(path);
+  const maxUploadBytes = videoUploadLimit(env.KNOWRELAY_MAX_UPLOAD_BYTES);
+
+  const toolAsset = /^\/video-tools\/ffmpeg\/0\.12\.10\/(ffmpeg-core\.js|ffmpeg-core\.wasm|source\.tar\.gz)$/.exec(path);
+  if (toolAsset) {
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return jsonResponse({ error: "method_not_allowed" }, 405, { previewMode, noIndex: true });
+    }
+    const key = path.slice(1);
+    const filename = toolAsset[1];
+    const mime = filename.endsWith(".wasm") ? "application/wasm" :
+      filename.endsWith(".js") ? "text/javascript; charset=utf-8" : "application/gzip";
+    const object = request.method === "HEAD" ? await env.MEDIA_BUCKET?.head(key) : await env.MEDIA_BUCKET?.get(key);
+    if (!object) return jsonResponse({ error: "video_tool_unavailable" }, 404, { previewMode, noIndex: true });
+    const headers = new Headers({
+      "Content-Type": mime, "Content-Length": String(object.size),
+      "Cache-Control": "public, max-age=31536000, immutable",
+    });
+    if (object.httpEtag) headers.set("ETag", object.httpEtag);
+    if (filename === "source.tar.gz") headers.set("Content-Disposition", 'attachment; filename="ffmpeg-wasm-0.12.10-source.tar.gz"');
+    return applySecurityHeaders(new Response("body" in object ? object.body as ReadableStream : null, { headers }),
+      { previewMode, noIndex: true });
+  }
 
   if (path === "/api/health") {
     const pool = env.DB ? await getGlobalPoolSummary(env.DB).catch(() => null) : null;
@@ -960,7 +1031,7 @@ export async function handleFetch(
   if (path.startsWith("/media/")) {
     const mediaId = decodeURIComponent(path.slice("/media/".length))
       .replace(/\/$/, "")
-      .replace(/\.(webm|mp4)$/, "");
+      .replace(/\.(webm|mp4|mov)$/, "");
     return handleR2Media(request, env, mediaId, previewMode);
   }
 
@@ -1081,6 +1152,10 @@ export async function handleFetch(
   }
 
   // ---------- Self-Service Create Knowledge Package API ----------
+  if (path === "/api/create/limits" && request.method === "GET") {
+    return jsonResponse({ max_upload_bytes: maxUploadBytes, max_duration_seconds: MAX_VIDEO_DURATION_S },
+      200, { previewMode, noIndex: true });
+  }
   if (path === "/api/create/estimate") {
     if (request.method !== "POST") {
       return jsonResponse({ error: "method_not_allowed" }, 405, { previewMode, noIndex: true });
@@ -1226,12 +1301,8 @@ export async function handleFetch(
     const safeFps = Number.isFinite(fps) && fps >= 0.2 && fps <= 2.0 ? fps : 1.0;
     const durationS = Number(payload.duration_seconds || 0);
     const fileSizeBytes = Number(payload.file_size_bytes || 0);
-    const mimeType =
-      payload.mime_type === "video/mp4"
-        ? "video/mp4"
-        : payload.mime_type === "video/webm"
-          ? "video/webm"
-          : "";
+    const mimeType = payload.mime_type === "video/mp4" || payload.mime_type === "video/webm" ||
+      payload.mime_type === "video/quicktime" ? payload.mime_type : "";
     const sha256 = typeof payload.sha256 === "string" ? payload.sha256.trim().toLowerCase() : "";
 
     if (!title || !creator) {
@@ -1242,14 +1313,14 @@ export async function handleFetch(
     }
     if (!mimeType) {
       return jsonResponse(
-        { error: "unsupported_mime_type", message: "Only video/webm and video/mp4 are supported." },
+        { error: "unsupported_mime_type", message: "Choose a WebM, MP4, or QuickTime MOV video." },
         400,
         { previewMode, noIndex: true },
       );
     }
-    if (!Number.isFinite(fileSizeBytes) || fileSizeBytes <= 0 || fileSizeBytes > MAX_UPLOAD_BYTES) {
+    if (!Number.isSafeInteger(fileSizeBytes) || fileSizeBytes <= 0 || fileSizeBytes > maxUploadBytes) {
       return jsonResponse(
-        { error: "invalid_file_size", message: "Video must be between 1 byte and 50 MiB." },
+        { error: "invalid_file_size", message: `The upload limit is ${Math.floor(maxUploadBytes / 1024 ** 2)} MiB.` },
         400,
         { previewMode, noIndex: true },
       );
@@ -1322,7 +1393,8 @@ export async function handleFetch(
       source_url: sourceUrl,
       license_id: licenseId,
       license_url: licenseUrl,
-      provenance_notes: provenanceNotes,
+      provenance_notes: describeLocalOptimization(provenanceNotes, payload.video_optimization,
+        { width: Number(payload.width), height: Number(payload.height), bytes: fileSizeBytes }),
       third_party_rights_notes: thirdPartyNotes,
       domain_context: domainContext,
       source_language: sourceLanguage,
@@ -1335,7 +1407,7 @@ export async function handleFetch(
       height: Number.isFinite(Number(payload.height)) && Number(payload.height) > 0 ? Math.round(Number(payload.height)) : null,
       audio_present: payload.audio_present !== false,
       mime_type: mimeType,
-      file_ext: mimeType === "video/mp4" ? "mp4" : "webm",
+      file_ext: mimeType === "video/webm" ? "webm" : "mp4",
       file_size_bytes: Math.round(fileSizeBytes),
       sha256,
       estimated_cost_usd: estimate.total_estimated_cost_usd,
@@ -1344,11 +1416,12 @@ export async function handleFetch(
     return jsonResponse({ job, estimate }, 201, { previewMode, noIndex: true });
   }
 
-  const jobMatch = /^\/api\/create\/jobs\/(job_[a-f0-9]{16})(?:\/(media|gemini-upload|gemini-status|extract|view|publish))?$/.exec(path);
+  const jobMatch = /^\/api\/create\/jobs\/(job_[a-f0-9]{16})(?:\/(upload|media|gemini-upload|gemini-status|extract|view|publish))?$/.exec(path);
   if (jobMatch) {
     const jobId = jobMatch[1];
     const sub = jobMatch[2] || "";
-    const isReadSub = request.method === "GET" && (sub === "media" || sub === "view");
+    const isReadSub = (request.method === "GET" || request.method === "HEAD") &&
+      (sub === "media" || sub === "view");
     const auth = await requireAuthenticatedUser(request, env, url.origin, previewMode, {
       allowGetWithoutCsrf: isReadSub,
     });
@@ -1365,34 +1438,75 @@ export async function handleFetch(
       return jsonResponse({ error: "job_not_found" }, 404, { previewMode, noIndex: true });
     }
 
+    const mediaKey = `drafts/${job.job_id}/media.${videoExtension(job.mime_type)}`;
+    if (sub === "upload") {
+      const key = `media-upload:${jobId}`;
+      const lock = await acquireDistributedLock(env.DB!, key, 180_000);
+      if (!lock) return jsonResponse({ error: "transfer_in_progress" }, 409, { previewMode, noIndex: true });
+      try {
+        const latest = await readJob(env.MEDIA_BUCKET, jobId);
+        if (!latest) return jsonResponse({ error: "job_not_found" }, 404, { previewMode, noIndex: true });
+        const result = await uploadMediaParts(request, env.DB!, env.MEDIA_BUCKET, latest, mediaKey);
+        if (result.complete && latest.status === "created") {
+          latest.status = "media_uploaded";
+          latest.verified_upload = true;
+          await writeJob(env.MEDIA_BUCKET, latest);
+          await forgetTransfer(env.DB!, jobId, "r2");
+        }
+        return jsonResponse(result, 200, { previewMode, noIndex: true });
+      } catch (error) {
+        const failure = error instanceof MediaTransferError ? error : null;
+        return jsonResponse({
+          error: failure?.code || "upload_interrupted",
+          message: failure?.message || "Storage interrupted the upload. Retry to resume.",
+        }, failure?.status || 503, { previewMode, noIndex: true });
+      } finally {
+        await releaseDistributedLock(env.DB!, key, lock).catch(() => {});
+      }
+    }
+
     if (sub === "media" && request.method === "PUT") {
-      const contentLen = Number(request.headers.get("Content-Length") || "0");
-      if (contentLen > MAX_UPLOAD_BYTES) {
-        return jsonResponse({ error: "payload_too_large" }, 413, { previewMode, noIndex: true });
+      const contentLength = request.headers.get("Content-Length");
+      if (job.file_size_bytes > Math.min(LEGACY_MAX_UPLOAD_BYTES, maxUploadBytes)) {
+        return jsonResponse({ error: "multipart_required" }, 413, { previewMode, noIndex: true });
       }
-      if (!request.body) {
-        return jsonResponse({ error: "empty_body" }, 400, { previewMode, noIndex: true });
+      if (!request.body || (contentLength !== null && Number(contentLength) !== job.file_size_bytes)) {
+        return jsonResponse({ error: "invalid_body_length" }, 400, { previewMode, noIndex: true });
       }
-      const key = `drafts/${job.job_id}/media.${job.file_ext}`;
-      await env.MEDIA_BUCKET.put(key, request.body, {
-        httpMetadata: { contentType: job.mime_type },
-      });
-      const head = await env.MEDIA_BUCKET.head(key);
-      if (head && head.size > MAX_UPLOAD_BYTES) {
-        await env.MEDIA_BUCKET.delete(key);
-        return jsonResponse({ error: "payload_too_large" }, 413, { previewMode, noIndex: true });
+      const key = `media-upload:${jobId}`;
+      const lock = await acquireDistributedLock(env.DB!, key, 180_000);
+      if (!lock) return jsonResponse({ error: "transfer_in_progress" }, 409, { previewMode, noIndex: true });
+      try {
+        const latest = await readJob(env.MEDIA_BUCKET, jobId);
+        if (!latest || latest.status !== "created") {
+          return jsonResponse({ error: "upload_closed" }, 409, { previewMode, noIndex: true });
+        }
+        try {
+          await env.MEDIA_BUCKET.put(mediaKey, request.body, {
+            httpMetadata: { contentType: job.mime_type }, sha256: job.sha256,
+          });
+        } catch {
+          return jsonResponse({ error: "upload_checksum_or_storage_failure" }, 422, { previewMode, noIndex: true });
+        }
+        const head = await env.MEDIA_BUCKET.head(mediaKey);
+        if (head?.size !== latest.file_size_bytes) {
+          await env.MEDIA_BUCKET.delete(mediaKey);
+          return jsonResponse({ error: "invalid_body_length" }, 422, { previewMode, noIndex: true });
+        }
+        latest.status = "media_uploaded";
+        latest.verified_upload = true;
+        await writeJob(env.MEDIA_BUCKET, latest);
+        return jsonResponse({ ok: true, job: latest }, 200, { previewMode, noIndex: true });
+      } finally {
+        await releaseDistributedLock(env.DB!, key, lock).catch(() => {});
       }
-      if (head && head.size > 0) job.file_size_bytes = head.size;
-      job.status = "media_uploaded";
-      await writeJob(env.MEDIA_BUCKET, job);
-      return jsonResponse({ ok: true, job }, 200, { previewMode, noIndex: true });
     }
 
     if (sub === "media" && (request.method === "GET" || request.method === "HEAD")) {
       const streamed = await streamR2KeyWithRange(
         request,
         env.MEDIA_BUCKET,
-        `drafts/${job.job_id}/media.${job.file_ext}`,
+        mediaKey,
         job.mime_type,
         "no-store",
         previewMode,
@@ -1406,67 +1520,50 @@ export async function handleFetch(
       if (env.INFERENCE_ENABLED !== "true" || !env.GEMINI_API_KEY) {
         return jsonResponse({ error: "ingest_not_configured" }, 503, { previewMode, noIndex: true });
       }
-      const mediaObj = await env.MEDIA_BUCKET.get(`drafts/${job.job_id}/media.${job.file_ext}`);
-      if (!mediaObj || !mediaObj.body) {
-        return jsonResponse({ error: "draft_media_missing" }, 400, { previewMode, noIndex: true });
-      }
-      const initRes = await fetchImpl(`${GEMINI_UPLOAD_BASE}/files`, {
-        method: "POST",
-        headers: {
-          "x-goog-api-key": env.GEMINI_API_KEY,
-          "X-Goog-Upload-Protocol": "resumable",
-          "X-Goog-Upload-Command": "start",
-          "X-Goog-Upload-Header-Content-Length": String(mediaObj.size),
-          "X-Goog-Upload-Header-Content-Type": job.mime_type,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ file: { display_name: `${job.package_id}.${job.file_ext}` } }),
-      });
-      if (!initRes.ok) {
-        job.status = "failed";
-        job.error_message = `Gemini upload start failed (HTTP ${initRes.status}).`;
-        await writeJob(env.MEDIA_BUCKET, job);
-        return jsonResponse({ error: "gemini_upload_start_failed", status: initRes.status }, 502, {
-          previewMode,
-          noIndex: true,
+      const key = `gemini-upload:${jobId}`;
+      const lock = await acquireDistributedLock(env.DB!, key, 180_000);
+      if (!lock) return jsonResponse({ error: "transfer_in_progress" }, 409, { previewMode, noIndex: true });
+      try {
+        const latest = await readJob(env.MEDIA_BUCKET, jobId);
+        if (!latest) return jsonResponse({ error: "job_not_found" }, 404, { previewMode, noIndex: true });
+        if (latest.gemini_file_name && latest.gemini_file_state) {
+          return jsonResponse({ state: latest.gemini_file_state, uploadedBytes: latest.file_size_bytes },
+            200, { previewMode, noIndex: true });
+        }
+        if (latest.status !== "media_uploaded") {
+          return jsonResponse({ error: "draft_media_missing" }, 409, { previewMode, noIndex: true });
+        }
+        const result = await sendVideoToGemini({
+          db: env.DB!, bucket: env.MEDIA_BUCKET, job: latest, key: mediaKey,
+          apiKey: env.GEMINI_API_KEY, uploadBase: GEMINI_UPLOAD_BASE, fetchImpl,
         });
+        if (!result.file) {
+          return jsonResponse({ state: "UPLOADING", uploadedBytes: result.uploadedBytes },
+            200, { previewMode, noIndex: true });
+        }
+        latest.gemini_file_name = result.file.name;
+        latest.gemini_file_uri = result.file.uri;
+        latest.gemini_file_state = result.file.state || "PROCESSING";
+        if (providerDurationSeconds(result.file.videoMetadata?.videoDuration) > MAX_VIDEO_DURATION_S) {
+          latest.gemini_file_state = "FAILED";
+        }
+        latest.status = latest.gemini_file_state === "ACTIVE" ? "gemini_active" :
+          latest.gemini_file_state === "FAILED" ? "failed" : "gemini_processing";
+        await writeJob(env.MEDIA_BUCKET, latest);
+        await forgetTransfer(env.DB!, jobId, "gemini");
+        return jsonResponse({
+          ok: true, state: latest.gemini_file_state, uploadedBytes: result.uploadedBytes,
+          job_status: latest.status, gemini_file_name: latest.gemini_file_name,
+        }, 200, { previewMode, noIndex: true });
+      } catch (error) {
+        const failure = error instanceof MediaTransferError ? error : null;
+        return jsonResponse({
+          error: failure?.code || "gemini_transfer_interrupted",
+          message: failure?.message || "The Gemini file transfer was interrupted. Retry to resume.",
+        }, failure?.status || 503, { previewMode, noIndex: true });
+      } finally {
+        await releaseDistributedLock(env.DB!, key, lock).catch(() => {});
       }
-      const uploadUrl =
-        initRes.headers.get("X-Goog-Upload-URL") || initRes.headers.get("x-goog-upload-url");
-      if (!uploadUrl) {
-        return jsonResponse({ error: "gemini_upload_url_missing" }, 502, { previewMode, noIndex: true });
-      }
-      const finRes = await fetchImpl(uploadUrl, {
-        method: "POST",
-        headers: {
-          "Content-Length": String(mediaObj.size),
-          "X-Goog-Upload-Offset": "0",
-          "X-Goog-Upload-Command": "upload, finalize",
-        },
-        body: mediaObj.body,
-      });
-      if (!finRes.ok) {
-        job.status = "failed";
-        job.error_message = `Gemini upload finalize failed (HTTP ${finRes.status}).`;
-        await writeJob(env.MEDIA_BUCKET, job);
-        return jsonResponse({ error: "gemini_upload_finalize_failed", status: finRes.status }, 502, {
-          previewMode,
-          noIndex: true,
-        });
-      }
-      const uploaded = (await finRes.json()) as {
-        file?: { name?: string; uri?: string; state?: string };
-      };
-      job.gemini_file_name = uploaded.file?.name || null;
-      job.gemini_file_uri = uploaded.file?.uri || null;
-      job.gemini_file_state = uploaded.file?.state || "PROCESSING";
-      job.status = job.gemini_file_state === "ACTIVE" ? "gemini_active" : "gemini_processing";
-      await writeJob(env.MEDIA_BUCKET, job);
-      return jsonResponse(
-        { ok: true, state: job.gemini_file_state, job_status: job.status, gemini_file_name: job.gemini_file_name },
-        200,
-        { previewMode, noIndex: true },
-      );
     }
 
     if (sub === "gemini-status" && request.method === "GET") {
@@ -1483,7 +1580,8 @@ export async function handleFetch(
           noIndex: true,
         });
       }
-      const meta = (await stRes.json()) as { state?: string; uri?: string };
+      const meta = (await stRes.json()) as { state?: string; uri?: string; videoMetadata?: { videoDuration?: string } };
+      if (providerDurationSeconds(meta.videoMetadata?.videoDuration) > MAX_VIDEO_DURATION_S) meta.state = "FAILED";
       job.gemini_file_state = meta.state || "PROCESSING";
       if (meta.uri) job.gemini_file_uri = meta.uri;
       if (job.gemini_file_state === "ACTIVE") job.status = "gemini_active";
@@ -1521,7 +1619,8 @@ export async function handleFetch(
           );
         }
         const latestJob = await readJob(env.MEDIA_BUCKET, jobId);
-        if (!latestJob || !latestJob.gemini_file_uri || !latestJob.gemini_file_name) {
+        if (!latestJob || !latestJob.gemini_file_uri || !latestJob.gemini_file_name ||
+          latestJob.gemini_file_state !== "ACTIVE") {
           return jsonResponse({ error: "gemini_file_not_ready" }, 400, { previewMode, noIndex: true });
         }
         Object.assign(job, latestJob);
@@ -1595,7 +1694,8 @@ export async function handleFetch(
                   role: "user",
                   parts: [
                     {
-                      fileData: { fileUri: job.gemini_file_uri, mimeType: job.mime_type },
+                      fileData: { fileUri: job.gemini_file_uri,
+                      mimeType: job.mime_type === "video/quicktime" ? "video/mov" : job.mime_type },
                       videoMetadata: { fps: job.fps },
                     },
                     { text: prompt },
@@ -2005,7 +2105,7 @@ export async function handleFetch(
       }
 
       const [mediaObj, pkgObj, viewObj, entryObj] = await Promise.all([
-        env.MEDIA_BUCKET.get(`drafts/${job.job_id}/media.${job.file_ext}`),
+        env.MEDIA_BUCKET.get(mediaKey),
         env.MEDIA_BUCKET.get(`drafts/${job.job_id}/package.json`),
         env.MEDIA_BUCKET.get(`drafts/${job.job_id}/view.json`),
         env.MEDIA_BUCKET.get(`drafts/${job.job_id}/entry.json`),
@@ -2016,8 +2116,8 @@ export async function handleFetch(
 
       const r2MediaKey =
         visibility === "public"
-          ? `media/${job.media_id}.${job.file_ext}`
-          : `user-media/${job.owner_sub}/${job.media_id}.${job.file_ext}`;
+          ? `media/${job.media_id}.${videoExtension(job.mime_type)}`
+          : `user-media/${job.owner_sub}/${job.media_id}.${videoExtension(job.mime_type)}`;
       const r2PkgKey =
         visibility === "public"
           ? `packages/${job.package_id}.package.json`
@@ -2067,7 +2167,7 @@ export async function handleFetch(
       });
 
       await env.MEDIA_BUCKET.delete([
-        `drafts/${job.job_id}/media.${job.file_ext}`,
+        mediaKey,
         `drafts/${job.job_id}/package.json`,
         `drafts/${job.job_id}/view.json`,
         `drafts/${job.job_id}/entry.json`,
@@ -2090,24 +2190,42 @@ export async function handleFetch(
     }
 
     if (sub === "" && request.method === "DELETE") {
-      if (job.gemini_file_name && env.GEMINI_API_KEY) {
-        await fetchImpl(`${GEMINI_API_BASE}/${job.gemini_file_name}`, {
-          method: "DELETE",
-          headers: { "x-goog-api-key": env.GEMINI_API_KEY },
-        }).catch(() => {});
+      const uploadKey = `media-upload:${jobId}`;
+      const geminiKey = `gemini-upload:${jobId}`;
+      const uploadLock = await acquireDistributedLock(env.DB!, uploadKey, 180_000);
+      if (!uploadLock) return jsonResponse({ error: "transfer_in_progress" }, 409, { previewMode, noIndex: true });
+      let geminiLock: string | null = null;
+      try {
+        geminiLock = await acquireDistributedLock(env.DB!, geminiKey, 180_000);
+        if (!geminiLock) return jsonResponse({ error: "transfer_in_progress" }, 409, { previewMode, noIndex: true });
+        const latest = await readJob(env.MEDIA_BUCKET, jobId);
+        if (latest?.status === "extracting") {
+          return jsonResponse({ error: "extraction_in_progress" }, 409, { previewMode, noIndex: true });
+        }
+        await abortMediaParts(env.DB!, env.MEDIA_BUCKET, jobId, mediaKey);
+        await abortGeminiTransfer(env.DB!, jobId, GEMINI_UPLOAD_BASE, fetchImpl);
+        if (latest?.gemini_file_name && env.GEMINI_API_KEY) {
+          await fetchImpl(`${GEMINI_API_BASE}/${latest?.gemini_file_name}`, {
+            method: "DELETE",
+            headers: { "x-goog-api-key": env.GEMINI_API_KEY },
+          }).catch(() => {});
+        }
+        await env.MEDIA_BUCKET.delete([
+          mediaKey,
+          `drafts/${job.job_id}/package.json`,
+          `drafts/${job.job_id}/view.json`,
+          `drafts/${job.job_id}/entry.json`,
+          `drafts/${job.job_id}/audit.json`,
+          `drafts/${job.job_id}/job.json`,
+        ]);
+        return jsonResponse({ ok: true, deleted_job_id: job.job_id }, 200, {
+          previewMode,
+          noIndex: true,
+        });
+      } finally {
+        if (geminiLock) await releaseDistributedLock(env.DB!, geminiKey, geminiLock).catch(() => {});
+        await releaseDistributedLock(env.DB!, uploadKey, uploadLock).catch(() => {});
       }
-      await env.MEDIA_BUCKET.delete([
-        `drafts/${job.job_id}/media.${job.file_ext}`,
-        `drafts/${job.job_id}/package.json`,
-        `drafts/${job.job_id}/view.json`,
-        `drafts/${job.job_id}/entry.json`,
-        `drafts/${job.job_id}/audit.json`,
-        `drafts/${job.job_id}/job.json`,
-      ]);
-      return jsonResponse({ ok: true, deleted_job_id: job.job_id }, 200, {
-        previewMode,
-        noIndex: true,
-      });
     }
 
     return jsonResponse({ error: "method_not_allowed" }, 405, { previewMode, noIndex: true });
@@ -2390,8 +2508,8 @@ export async function handleFetch(
     if (nextVis !== row.visibility) {
       const nextMediaKey =
         nextVis === "public"
-          ? `media/${row.media_id}.${row.file_ext}`
-          : `user-media/${row.owner_sub}/${row.media_id}.${row.file_ext}`;
+          ? `media/${row.media_id}.${videoExtension(row.mime_type)}`
+          : `user-media/${row.owner_sub}/${row.media_id}.${videoExtension(row.mime_type)}`;
       const nextPkgKey =
         nextVis === "public"
           ? `packages/${row.package_id}.package.json`
@@ -2967,6 +3085,7 @@ export async function handleFetch(
     noStore: isAdminPage,
     learnRoute: learn,
     createRoute: create,
+    wasmWorker: /^\/assets\/videoPreparation\.worker-[\w-]+\.js$/.test(path),
   });
 }
 

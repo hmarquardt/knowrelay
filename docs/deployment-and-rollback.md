@@ -38,6 +38,22 @@ node tools/deploy_production.mjs --deploy --break-glass "$(git rev-parse HEAD)"
 
 The command checks the database identity against Cloudflare and checks Worker secret names. It then builds, deploys the Worker and assets together, and checks the live commit and runtime. The temporary Wrangler config is removed after use. The command preserves existing Worker secrets and disables automatic resource provisioning.
 
+## Browser video runtime
+
+`@ffmpeg/core` is pinned to version 0.12.10. Its single-threaded WASM file is 32,232,419 bytes, above the 25 MiB Worker Static Assets per-file limit. The existing private `knowrelay-media` R2 bucket stores the versioned JavaScript, WebAssembly and source archives. Only the three fixed first-party runtime URLs are exposed. The optimizer Worker has its own narrowly scoped WebAssembly CSP permission. The site uses the existing cross-origin policy.
+
+When introducing or changing the versioned runtime, stage the binary and matching source before deploying:
+
+```sh
+npm --prefix app ci --ignore-scripts
+uv run python tools/archive_ffmpeg_sources.py
+node tools/stage_video_runtime.mjs --remote
+```
+
+The served FFmpeg and x264 build uses GPL-2.0-or-later. The source archive carries the FFmpeg license, build recipe, wrapper and dependency snapshots. This distribution is separate from KnowRelay's software-license decision. Open-source license terms and patent rights for H.264/AAC are separate considerations. The JavaScript SHA-256 implementation uses its upstream MIT license.
+
+The default upload cap is 1 GiB and the duration cap is five minutes. You can lower the byte limit via the Worker variable `KNOWRELAY_MAX_UPLOAD_BYTES`. Apply the additive `0003_media_transfers.sql` migration before the first release with multipart uploads. R2 automatically expires incomplete multipart sessions. Transfer records are cleared on completion or draft cancellation.
+
 ## 4. Runtime verification (`WPS-26`)
 
 The deployment command retries the full runtime check during propagation. It exits nonzero if health, D1 budget-pool reads, the published translation cache, administrator route protection, or R2 range reads still fail. Re-run it in verification mode without deploying:

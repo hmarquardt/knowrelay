@@ -2985,3 +2985,42 @@ textarea {
     width: 100%;
   }
 }
+
+/* Video preparation controls in Add a Video */
+#video-preparation:not([hidden]) {
+  display: grid;
+  gap: 8px;
+  min-inline-size: 0;
+  padding: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+}
+
+#video-preparation > label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 4px 0;
+}
+
+#video-preparation p {
+  margin: 0;
+}
+
+#optimization-preview {
+  width: 100%;
+  max-height: 350px;
+  background: var(--ink);
+}
+
+#optimization-progress {
+  width: 100%;
+}
+
+#video-preparation [hidden],
+#upload-actions [hidden],
+#upload-actions[hidden] {
+  display: none;
+}

@@ -82,6 +82,19 @@ async function checkRuntime(sha) {
   assert.match(notFound.headers.get("X-Robots-Tag") || "", /noindex/i);
   assert.doesNotMatch(await notFound.text(), /analytics\.aismallbizguru\.com/i);
 
+  const mediaLimits = await (await response("/api/create/limits")).json();
+  assert.ok(mediaLimits.max_upload_bytes > 0 && mediaLimits.max_upload_bytes <= 1024 ** 3);
+  assert.equal(mediaLimits.max_duration_seconds, 300);
+  for (const [asset, mime] of [
+    ["ffmpeg-core.js", "text/javascript"], ["ffmpeg-core.wasm", "application/wasm"],
+    ["source.tar.gz", "application/gzip"],
+  ]) {
+    const runtime = await response(`/video-tools/ffmpeg/0.12.10/${asset}`, 200, { method: "HEAD" });
+    assert.ok(runtime.headers.get("content-type")?.startsWith(mime), asset);
+    assert.ok(Number(runtime.headers.get("content-length")) > 0, asset);
+    assert.equal(runtime.headers.get("x-content-type-options"), "nosniff", asset);
+  }
+
   const home = await response("/");
   for (const header of ["content-security-policy", "strict-transport-security", "x-content-type-options",
     "x-frame-options", "referrer-policy", "permissions-policy"]) assert.ok(home.headers.has(header), header);

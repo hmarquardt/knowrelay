@@ -48,7 +48,7 @@ const TOPICS: HelpTopic[] = [
     bodyHtml: `
       <ol>
         <li>Open <a href="/create/">Add a Video</a> and <strong>Sign in with Google</strong> (requests basic identity only: <code>openid</code>, <code>email</code>, and <code>profile</code>). New accounts start with <strong>$1.00</strong> in AI credits.</li>
-        <li>Choose a WebM or MP4 video (up to 50 MB / 5 minutes). Your browser reads duration and computes a SHA-256 hash automatically.</li>
+        <li>Choose an MP4, MOV, or WebM recording up to five minutes. You can preview a locally optimized copy or upload the original. KnowRelay computes a SHA-256 hash of the version you upload.</li>
         <li>Enter title, creator, provenance, and license details, plus source and translation languages.</li>
         <li>Review the conservative cost estimate before submitting, monitor real processing steps, and inspect the draft in the Evidence Studio.</li>
         <li>Save privately to <strong>My Library</strong> (default — only you can see it), or publish to the Public Library once you confirm creator attribution and licensing.</li>
