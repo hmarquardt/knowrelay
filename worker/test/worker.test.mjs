@@ -257,3 +257,85 @@ test("unknown API route returns 404 JSON and unknown HTML returns 404 with noind
   assert.equal(htmlRes.status, 404);
   assert.equal(htmlRes.headers.get("X-Robots-Tag"), "noindex, nofollow");
 });
+
+test("http requests redirect 301 to https canonical origin", async () => {
+  const res = await handleFetch(
+    new Request("http://knowrelay.elasticbanana.com/library/?utm_source=test"),
+    makeEnv(),
+  );
+  assert.equal(res.status, 301);
+  assert.equal(
+    res.headers.get("Location"),
+    "https://knowrelay.elasticbanana.com/library/?utm_source=test",
+  );
+});
+
+test("R2-backed packages and HTTP 206 byte-range video streaming work with strict headers", async () => {
+  const videoBytes = new TextEncoder().encode("0123456789abcdef");
+  const mockBucket = {
+    async head(key) {
+      if (key === "media/demo_video.webm") {
+        return { key, size: videoBytes.byteLength, httpEtag: '"etag-demo"' };
+      }
+      return null;
+    },
+    async get(key, opts) {
+      if (key === "packages/index.json") {
+        const text = JSON.stringify({ packages: [{ package_id: "r2-pkg-1" }] });
+        return { key, size: text.length, body: null, text: async () => text };
+      }
+      if (key === "packages/r2-pkg-1.view.json") {
+        const text = JSON.stringify({ package_id: "r2-pkg-1", procedure_outline: [] });
+        return { key, size: text.length, body: null, text: async () => text };
+      }
+      if (key === "media/demo_video.webm") {
+        const offset = opts?.range?.offset ?? 0;
+        const length = opts?.range?.length ?? videoBytes.byteLength - offset;
+        const slice = videoBytes.slice(offset, offset + length);
+        const body = new ReadableStream({
+          start(controller) {
+            controller.enqueue(slice);
+            controller.close();
+          },
+        });
+        return { key, size: slice.byteLength, body, text: async () => "" };
+      }
+      return null;
+    },
+  };
+  const r2Env = makeEnv({ MEDIA_BUCKET: mockBucket });
+
+  const idxRes = await handleFetch(new Request("https://knowrelay.elasticbanana.com/api/packages"), r2Env);
+  assert.equal(idxRes.status, 200);
+  const idxJson = await idxRes.json();
+  assert.equal(idxJson.packages[0].package_id, "r2-pkg-1");
+
+  const pkgRes = await handleFetch(new Request("https://knowrelay.elasticbanana.com/api/packages/r2-pkg-1"), r2Env);
+  assert.equal(pkgRes.status, 200);
+
+  const rangeRes = await handleFetch(
+    new Request("https://knowrelay.elasticbanana.com/media/demo_video", {
+      headers: { Range: "bytes=2-5" },
+    }),
+    r2Env,
+  );
+  assert.equal(rangeRes.status, 206);
+  assert.equal(rangeRes.headers.get("Content-Type"), "video/webm");
+  assert.equal(rangeRes.headers.get("Accept-Ranges"), "bytes");
+  assert.equal(rangeRes.headers.get("Content-Range"), "bytes 2-5/16");
+  assert.equal(await rangeRes.text(), "2345");
+
+  const badRange = await handleFetch(
+    new Request("https://knowrelay.elasticbanana.com/media/demo_video", {
+      headers: { Range: "bytes=99-120" },
+    }),
+    r2Env,
+  );
+  assert.equal(badRange.status, 416);
+
+  const badSlug = await handleFetch(
+    new Request("https://knowrelay.elasticbanana.com/media/..%2Fsecret"),
+    r2Env,
+  );
+  assert.equal(badSlug.status, 400);
+});

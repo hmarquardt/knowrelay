@@ -63,12 +63,12 @@ export async function fetchPackageView(packageId: string): Promise<PackageFetchR
 /**
  * Resolve playback source URLs:
  * - On localhost/127.0.0.1 Vite dev server, stream local byte-range files from /local-media/<id>.
- * - Otherwise fall back to the authoritative Wikimedia Commons source URL.
+ * - On deployed origins, stream same-origin HTTP 206 byte-range WebM files from R2 via /media/<id>.
  */
-export function resolveMediaSrc(mediaId: string, downloadUrl: string): string {
+export function resolveMediaSrc(mediaId: string, _downloadUrl: string): string {
   const h = window.location.hostname;
   if (h === "localhost" || h === "127.0.0.1") {
     return `/local-media/${encodeURIComponent(mediaId)}`;
   }
-  return downloadUrl;
+  return `/media/${encodeURIComponent(mediaId)}`;
 }

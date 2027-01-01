@@ -75,37 +75,8 @@ function getSessionId(): string {
   }
 }
 
-export function initAnalytics(isErrorPage = false): void {
-  const metaEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
-  const siteId = metaEnv?.VITE_CFLAB_SITE_ID || "";
-  const win = window as unknown as { doNotTrack?: string };
-  const nav = navigator as unknown as { doNotTrack?: string; globalPrivacyControl?: boolean };
-  const allowed = shouldSendAnalytics({
-    siteId,
-    hostname: window.location.hostname,
-    doNotTrack: nav.doNotTrack ?? win.doNotTrack ?? null,
-    globalPrivacyControl: nav.globalPrivacyControl,
-    isErrorPage,
-  });
-  if (!allowed) return;
-
-  const payload = {
-    site: siteId,
-    path: window.location.pathname,
-    referrer: document.referrer ? new URL(document.referrer).origin : "",
-    sid: getSessionId(),
-    utm: extractUtmParams(window.location.search),
-  };
-  try {
-    void fetch(CFLAB_COLLECT_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      credentials: "omit",
-      mode: "cors",
-      keepalive: true,
-    }).catch(() => {});
-  } catch {
-    // Silent failure — analytics never blocks rendering.
-  }
+export function initAnalytics(_isErrorPage = false): void {
+  // Pageviews and 5-key UTM attribution are handled by first-party
+  // `/assets/analytics.js` loaded with `defer` on indexable HTML routes only
+  // (omitted on 404.html) to prevent duplicate beacons and satisfy WPS-03/04.
 }

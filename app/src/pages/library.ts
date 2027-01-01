@@ -4,7 +4,7 @@ import { escapeHtml, epistemicLabel, reviewStatusLabel } from "../lib/format";
 import { packageTitleText } from "../lib/text";
 import type { LibraryIndexEntry } from "../types/contract";
 
-type FilterMode = "all" | "local_phase1_evaluation" | "synthetic_fixture";
+type FilterMode = "all" | "published_extraction" | "synthetic_fixture";
 
 export async function renderLibrary(root: HTMLElement): Promise<void> {
   root.innerHTML = `
@@ -29,7 +29,7 @@ export async function renderLibrary(root: HTMLElement): Promise<void> {
           </div>
           <div class="filter-bar" role="group" aria-label="Filter packages by origin">
             <button type="button" class="filter-btn is-active" data-filter="all">All packages</button>
-            <button type="button" class="filter-btn" data-filter="local_phase1_evaluation">Local Phase 1 extractions</button>
+            <button type="button" class="filter-btn" data-filter="published_extraction">Extracted demonstrations</button>
             <button type="button" class="filter-btn" data-filter="synthetic_fixture">Synthetic fixtures</button>
           </div>
           <div id="library-grid" class="library-grid"></div>
@@ -49,14 +49,20 @@ export async function renderLibrary(root: HTMLElement): Promise<void> {
     const filtered =
       activeFilter === "all"
         ? allPackages
-        : allPackages.filter((p) => p.source_kind === activeFilter);
+        : activeFilter === "published_extraction"
+          ? allPackages.filter(
+              (p) =>
+                p.source_kind === "published_extraction" ||
+                p.source_kind === "local_phase1_evaluation",
+            )
+          : allPackages.filter((p) => p.source_kind === activeFilter);
 
     if (loadMode === "local_api") {
       statusEl.className = "notice";
-      statusEl.innerHTML = `<p>Showing <strong>${filtered.length}</strong> of ${allPackages.length} packages from the local Phase 2 studio API (git-ignored Phase 1 extractions). Paid inference is disabled.</p>`;
+      statusEl.innerHTML = `<p>Showing <strong>${filtered.length}</strong> of ${allPackages.length} knowledge packages across all three acts. All extractions remain <strong>preliminary and unreviewed</strong> — click into any package to inspect evidence links, uncertainties, and conflicts.</p>`;
     } else {
       statusEl.className = "notice notice-warning";
-      statusEl.innerHTML = `<p><strong>Static preview fallback:</strong> Local <span class="mono">/api/packages</span> is not running, so only committed synthetic fixtures are shown. Run <span class="mono">npm run dev</span> inside <span class="mono">app/</span> to explore the three real Phase 1 demonstrations.</p>`;
+      statusEl.innerHTML = `<p><strong>Synthetic fallback:</strong> Unable to reach <span class="mono">/api/packages</span>; showing committed placeholder fixture only.</p>`;
     }
 
     if (filtered.length === 0) {
@@ -73,8 +79,15 @@ export async function renderLibrary(root: HTMLElement): Promise<void> {
       .map((pkg) => {
         const title = packageTitleText(pkg.title, "en");
         const desc = packageTitleText(pkg.description, "en");
-        const isLocal = pkg.source_kind === "local_phase1_evaluation";
-        const originLabel = isLocal ? "Local Phase 1 Extraction" : "Synthetic Preview Fixture";
+        const isReal =
+          pkg.source_kind === "published_extraction" ||
+          pkg.source_kind === "local_phase1_evaluation";
+        const originLabel =
+          pkg.source_kind === "published_extraction"
+            ? "Published Extraction"
+            : pkg.source_kind === "local_phase1_evaluation"
+              ? "Local Phase 1 Extraction"
+              : "Synthetic Preview Fixture";
         const langList = pkg.languages.map((l) => l.display_label).join(" · ");
         const claimSummary = Object.entries(pkg.claim_epistemic_counts || {})
           .map(
@@ -83,7 +96,7 @@ export async function renderLibrary(root: HTMLElement): Promise<void> {
           )
           .join("");
         const learnLink =
-          pkg.package_id === "origami-p1-multivideo"
+          pkg.package_id === "origami-p3-part1-full" || pkg.package_id === "origami-p1-multivideo"
             ? `<a class="btn" href="/learn/${encodeURIComponent(pkg.package_id)}/">Practice Mode</a>`
             : "";
 
@@ -91,7 +104,7 @@ export async function renderLibrary(root: HTMLElement): Promise<void> {
           <article class="pkg-card">
             <div>
               <div class="tag-row">
-                <span class="tag ${isLocal ? "tag-observed_action" : "tag-neutral"}">${originLabel}</span>
+                <span class="tag ${isReal ? "tag-observed_action" : "tag-neutral"}">${originLabel}</span>
                 <span class="tag tag-neutral">${escapeHtml(reviewStatusLabel(pkg.review_status))}</span>
               </div>
               <h2>${escapeHtml(title)}</h2>

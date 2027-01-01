@@ -41,7 +41,7 @@ export function renderFooter(): string {
       <div class="container footer-inner">
         <div>
           <p class="footer-brand"><strong>KnowRelay</strong> — Human knowledge. Passed forward.</p>
-          <p class="footer-note">An Elastic Banana knowledge-preservation studio. Phase 3 local build — Live coaching is optional and owner-gated; all demonstration extractions remain <em>preliminary, unreviewed</em>.</p>
+          <p class="footer-note">An Elastic Banana knowledge-preservation studio. Public browsing is open without authentication; Gemini Live coaching is optional and owner-gated. All demonstration extractions remain <em>preliminary, unreviewed</em>.</p>
         </div>
         <nav class="footer-links" aria-label="Footer navigation">
           <a href="/library/">Library</a>

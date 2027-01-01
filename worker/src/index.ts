@@ -1,17 +1,39 @@
 /**
- * KnowRelay Cloudflare Worker API & Static Asset Wrapper (Phase 3).
+ * KnowRelay Cloudflare Worker API & Static Asset Wrapper (Phase 4 Production).
  *
  * Security invariants (WPS-20, WPS-22, WPS-24, Phase 3E):
+ * - Enforces HTTP -> HTTPS canonical 301 redirect.
  * - Strict security headers attached to every dynamic AND static asset response.
  * - Permissions-Policy camera/mic and Gemini Live connect-src scoped ONLY to /learn/* routes.
+ * - Published knowledge packages & WebM media stream from dedicated private R2 (`knowrelay-media`).
  * - Zero long-lived Gemini credentials exposed to the browser; Live session broker requires
  *   owner bearer auth, same-origin check, X-KnowRelay-CSRF header, allowlists, rate limits,
  *   concurrency cap, and fail-closed configuration.
  * - No database or shared Elastic Banana bindings.
  */
 
+export interface R2ObjectLike {
+  key: string;
+  size: number;
+  httpEtag?: string;
+}
+
+export interface R2ObjectBodyLike extends R2ObjectLike {
+  body: ReadableStream | null;
+  text(): Promise<string>;
+}
+
+export interface R2BucketLike {
+  head(key: string): Promise<R2ObjectLike | null>;
+  get(
+    key: string,
+    options?: { range?: { offset?: number; length?: number; suffix?: number } },
+  ): Promise<R2ObjectBodyLike | null>;
+}
+
 export interface Env {
   ASSETS: { fetch(request: Request): Promise<Response> };
+  MEDIA_BUCKET?: R2BucketLike;
   PREVIEW_MODE?: string;
   APP_COMMIT_SHA?: string;
   INFERENCE_ENABLED?: string;
@@ -199,12 +221,122 @@ function verifyOwnerRequest(
   return null;
 }
 
+async function handleR2Media(
+  request: Request,
+  env: Env,
+  mediaId: string,
+  previewMode: boolean,
+): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return jsonResponse({ error: "method_not_allowed" }, 405, { previewMode, noIndex: true });
+  }
+  if (!SLUG_RE.test(mediaId)) {
+    return jsonResponse({ error: "invalid_media_id" }, 400, { previewMode, noIndex: true });
+  }
+  if (!env.MEDIA_BUCKET) {
+    return jsonResponse({ error: "media_bucket_unavailable" }, 503, {
+      previewMode,
+      noIndex: true,
+    });
+  }
+  const key = `media/${mediaId}.webm`;
+  const meta = await env.MEDIA_BUCKET.head(key);
+  if (!meta) {
+    return jsonResponse({ error: "media_not_found", media_id: mediaId }, 404, {
+      previewMode,
+      noIndex: true,
+    });
+  }
+  const total = meta.size;
+  const baseHeaders = new Headers({
+    "Content-Type": "video/webm",
+    "Accept-Ranges": "bytes",
+    "Cache-Control": "public, max-age=86400",
+  });
+  if (meta.httpEtag) {
+    baseHeaders.set("ETag", meta.httpEtag);
+  }
+
+  const rangeHeader = request.headers.get("Range");
+  if (!rangeHeader) {
+    baseHeaders.set("Content-Length", String(total));
+    if (request.method === "HEAD") {
+      return applySecurityHeaders(new Response(null, { status: 200, headers: baseHeaders }), {
+        previewMode,
+      });
+    }
+    const obj = await env.MEDIA_BUCKET.get(key);
+    if (!obj) {
+      return jsonResponse({ error: "media_not_found", media_id: mediaId }, 404, {
+        previewMode,
+        noIndex: true,
+      });
+    }
+    return applySecurityHeaders(new Response(obj.body, { status: 200, headers: baseHeaders }), {
+      previewMode,
+    });
+  }
+
+  const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+  if (!match || (match[1] === "" && match[2] === "")) {
+    baseHeaders.set("Content-Range", `bytes */${total}`);
+    return applySecurityHeaders(new Response(null, { status: 416, headers: baseHeaders }), {
+      previewMode,
+    });
+  }
+  let start: number;
+  let end: number;
+  if (match[1] === "") {
+    const suffix = Number.parseInt(match[2], 10);
+    if (!Number.isFinite(suffix) || suffix <= 0) {
+      baseHeaders.set("Content-Range", `bytes */${total}`);
+      return applySecurityHeaders(new Response(null, { status: 416, headers: baseHeaders }), {
+        previewMode,
+      });
+    }
+    start = Math.max(0, total - suffix);
+    end = total - 1;
+  } else {
+    start = Number.parseInt(match[1], 10);
+    end = match[2] ? Math.min(total - 1, Number.parseInt(match[2], 10)) : total - 1;
+  }
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= total) {
+    baseHeaders.set("Content-Range", `bytes */${total}`);
+    return applySecurityHeaders(new Response(null, { status: 416, headers: baseHeaders }), {
+      previewMode,
+    });
+  }
+  const length = end - start + 1;
+  baseHeaders.set("Content-Range", `bytes ${start}-${end}/${total}`);
+  baseHeaders.set("Content-Length", String(length));
+  if (request.method === "HEAD") {
+    return applySecurityHeaders(new Response(null, { status: 206, headers: baseHeaders }), {
+      previewMode,
+    });
+  }
+  const sliced = await env.MEDIA_BUCKET.get(key, { range: { offset: start, length } });
+  if (!sliced) {
+    return jsonResponse({ error: "media_not_found", media_id: mediaId }, 404, {
+      previewMode,
+      noIndex: true,
+    });
+  }
+  return applySecurityHeaders(new Response(sliced.body, { status: 206, headers: baseHeaders }), {
+    previewMode,
+  });
+}
+
 export async function handleFetch(
   request: Request,
   env: Env,
   fetchImpl: typeof fetch = fetch,
 ): Promise<Response> {
   const url = new URL(request.url);
+  if (url.protocol === "http:" && url.hostname === "knowrelay.elasticbanana.com") {
+    url.protocol = "https:";
+    return Response.redirect(url.toString(), 301);
+  }
+
   const previewMode = env.PREVIEW_MODE === "true";
   const commitSha = env.APP_COMMIT_SHA || "unknown";
   const path = url.pathname;
@@ -217,6 +349,7 @@ export async function handleFetch(
         service: "knowrelay",
         commit_sha: commitSha,
         preview_mode: previewMode,
+        media_bucket_bound: Boolean(env.MEDIA_BUCKET),
         inference_enabled: env.INFERENCE_ENABLED === "true",
         live_broker_configured: Boolean(
           env.INFERENCE_ENABLED === "true" && env.KNOWRELAY_OWNER_TOKEN && env.GEMINI_API_KEY,
@@ -232,12 +365,20 @@ export async function handleFetch(
       {
         service: "knowrelay",
         commit_sha: commitSha,
-        phase: "phase3-local",
+        phase: "phase4-production",
         preview_mode: previewMode,
       },
       200,
       { previewMode, noIndex: true },
     );
+  }
+
+  // Same-origin R2 video streaming with full HTTP 206 byte-range seeking.
+  if (path.startsWith("/media/")) {
+    const mediaId = decodeURIComponent(path.slice("/media/".length))
+      .replace(/\/$/, "")
+      .replace(/\.webm$/, "");
+    return handleR2Media(request, env, mediaId, previewMode);
   }
 
   // Legacy fail-closed inference stub preserved.
@@ -283,6 +424,7 @@ export async function handleFetch(
       typeof payload.max_duration_seconds === "number" ? payload.max_duration_seconds : 180;
     const systemInstruction =
       typeof payload.system_instruction === "string" ? payload.system_instruction.slice(0, 4000) : "";
+    const tools = Array.isArray(payload.tools) ? payload.tools.slice(0, 6) : [];
 
     if (!SLUG_RE.test(packageId) || !SLUG_RE.test(actionId)) {
       return jsonResponse({ error: "invalid_package_or_action_id" }, 400, {
@@ -343,6 +485,7 @@ export async function handleFetch(
         store: false,
         system_instruction: systemInstruction,
         generation_config: { thinking_level: "low" },
+        ...(tools.length > 0 ? { tools } : {}),
       }),
     });
     if (!createRes.ok) {
@@ -447,10 +590,23 @@ export async function handleFetch(
     );
   }
 
-  // Knowledge package API (strict input validation).
+  // Published knowledge package API (reads from dedicated R2 bucket when bound).
   if (path === "/api/packages" || path === "/api/packages/") {
     if (request.method !== "GET") {
       return jsonResponse({ error: "method_not_allowed" }, 405, { previewMode, noIndex: true });
+    }
+    if (env.MEDIA_BUCKET) {
+      const obj = await env.MEDIA_BUCKET.get("packages/index.json");
+      if (obj) {
+        const res = new Response(await obj.text(), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "public, max-age=300",
+          },
+        });
+        return applySecurityHeaders(res, { previewMode, noIndex: true });
+      }
     }
     const pkgs = parseJsonMap<Record<string, unknown>>(env.KNOWLEDGE_PACKAGES_JSON);
     return jsonResponse({ packages: Object.values(pkgs) }, 200, { previewMode, noIndex: true });
@@ -463,6 +619,19 @@ export async function handleFetch(
     const slug = decodeURIComponent(path.slice("/api/packages/".length)).replace(/\/$/, "");
     if (!SLUG_RE.test(slug)) {
       return jsonResponse({ error: "invalid_package_id" }, 400, { previewMode, noIndex: true });
+    }
+    if (env.MEDIA_BUCKET) {
+      const obj = await env.MEDIA_BUCKET.get(`packages/${slug}.view.json`);
+      if (obj) {
+        const res = new Response(await obj.text(), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "public, max-age=300",
+          },
+        });
+        return applySecurityHeaders(res, { previewMode, noIndex: true });
+      }
     }
     const pkgs = parseJsonMap<Record<string, unknown>>(env.KNOWLEDGE_PACKAGES_JSON);
     const found = pkgs[slug];

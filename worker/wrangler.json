@@ -3,15 +3,25 @@
   "name": "knowrelay",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
   "assets": {
     "directory": "../app/dist",
     "binding": "ASSETS",
     "html_handling": "auto-trailing-slash",
-    "not_found_handling": "404-page"
+    "not_found_handling": "404-page",
+    "run_worker_first": true
   },
+  "r2_buckets": [
+    {
+      "binding": "MEDIA_BUCKET",
+      "bucket_name": "knowrelay-media"
+    }
+  ],
   "vars": {
     "PREVIEW_MODE": "false",
-    "APP_COMMIT_SHA": "local-phase2",
-    "INFERENCE_ENABLED": "false"
+    "APP_COMMIT_SHA": "unreleased",
+    "INFERENCE_ENABLED": "true",
+    "KNOWRELAY_LIVE_MAX_SPEND_USD": "2.00"
   }
 }

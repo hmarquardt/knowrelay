@@ -238,7 +238,7 @@ export interface AppPackageView {
 export interface LibraryIndexEntry {
   package_id: string;
   schema_version: string;
-  source_kind: "local_phase1_evaluation" | "synthetic_fixture";
+  source_kind: "published_extraction" | "local_phase1_evaluation" | "synthetic_fixture";
   title: LocalizedText;
   description: LocalizedText;
   languages: LanguageOption[];

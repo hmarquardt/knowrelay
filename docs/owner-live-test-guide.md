@@ -9,21 +9,15 @@ This guide prepares a **real, honest novice apprenticeship session** for Hank Ma
 - **Lighting:** Bright, diffuse overhead or front-side lighting so creases cast gentle shadows without blowing out white paper.
 - **Camera placement:** Position webcam or phone mount slightly above and in front of your hands (angled ~45° downward) so both hands and all four paper edges remain inside the frame.
 
-## 2. Local Environment Configuration (One-Time)
+## 2. Starting on Production (Recommended) or Local Dev
 
-1. Confirm your git-ignored `.env` at `~/knowrelay/.env` contains:
-   - `GEMINI_API_KEY` (already configured — never print or commit it).
-   - `KNOWRELAY_OWNER_TOKEN` — generate a fresh local token:
-     ```sh
-     openssl rand -hex 24
-     ```
-     Paste it into `.env` (never commit `.env`).
-2. Start the local studio server:
+1. Open **`https://knowrelay.elasticbanana.com/learn/origami-p3-part1-full/`** in Chrome/Chromium.
+   - Your owner authorization token is stored locally in git-ignored `~/.config/secrets/knowrelay.env` (`KNOWRELAY_OWNER_TOKEN`, mode `0600`) and mirrored as a Cloudflare Worker secret. Never commit or paste it publicly.
+2. *(Optional local dev)*:
    ```sh
-   cd ~/knowrelay/app
-   npm run dev
+   cd ~/knowrelay/app && npm run dev
    ```
-3. Open `http://127.0.0.1:4173/learn/origami-p3-part1-full/` in Chromium/Chrome.
+   and open `http://127.0.0.1:4173/learn/origami-p3-part1-full/`.
 
 ## 3. Running the Live Session
 

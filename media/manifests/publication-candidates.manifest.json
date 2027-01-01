@@ -1,8 +1,8 @@
 {
   "schema_version": "1.0.0",
   "generated_at_utc": "2026-12-31T23:20:00Z",
-  "publication_status": "proposed_unapproved",
-  "approval_note": "Sanitized candidate manifest prepared during Phase 2. No third-party media binaries or unreviewed Phase 1 outputs are committed to Git or bundled into app/dist/.",
+  "publication_status": "published_r2_cc_by_sa_preliminary_unverified",
+  "approval_note": "Owner-authorized production deployment (2027-01-01) serving attributed WebM media and extracted AppPackageView JSONs from dedicated private R2 bucket knowrelay-media via https://knowrelay.elasticbanana.com/. No third-party media binaries or private extraction ledgers are committed to Git.",
   "tiers": {
     "synthetic_development_fixtures": [
       "schemas/examples/sample-package.v1.1.json",

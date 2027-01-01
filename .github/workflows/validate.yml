@@ -1,17 +1,32 @@
-name: Validate
+name: Validate and deploy
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      deploy_production:
+        description: "Deploy the validated main commit to https://knowrelay.elasticbanana.com"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+concurrency:
+  group: knowrelay-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  WRANGLER_VERSION: "4.156.0"
+  WRANGLER_SEND_METRICS: "false"
+
 jobs:
   validate:
-    name: Validate schemas, tests, lint, and secrets
-    runs-on: ubuntu-latest
+    name: Validate schemas, tests, lint, build, and secrets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -23,7 +38,14 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Set up Python and sync dependencies
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Set up Python and sync locked dependencies
         run: uv sync --locked
 
       - name: Check exported JSON Schemas
@@ -32,11 +54,125 @@ jobs:
       - name: Run Ruff lint
         run: uv run ruff check packages tools tests
 
-      - name: Run unit tests
+      - name: Run Python unit tests
         run: uv run pytest -v
 
       - name: Run secret and media hygiene scan
         run: uv run python tools/secret_scan.py
-# Deployment jobs are intentionally deferred until Phase 6 (WPS-25).
-# Production deploys will be gated behind validate + CLOUDFLARE_DEPLOY_ENABLED==true
-# or explicit workflow_dispatch with deploy_production=true on main.
+
+      - name: Install app dependencies and verify typecheck, build, and tests
+        working-directory: app
+        run: |
+          npm ci --ignore-scripts
+          npm run typecheck
+          npm run build
+          npm test
+
+      - name: Run Worker unit tests
+        run: node --test worker/test/worker.test.mjs
+
+      - name: Dry-run Wrangler Worker bundle
+        run: npx --yes "wrangler@${WRANGLER_VERSION}" deploy --dry-run --config worker/wrangler.json --outdir .wrangler/dry-run
+
+  deploy:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (
+        (github.event_name == 'push' && vars.CLOUDFLARE_DEPLOY_ENABLED == 'true') ||
+        (github.event_name == 'workflow_dispatch' && inputs.deploy_production == true)
+      )
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Checkout exact main commit
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Require dedicated Cloudflare deployment credentials
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo '::error::Missing CLOUDFLARE_API_TOKEN secret or CLOUDFLARE_ACCOUNT_ID variable.'
+            exit 1
+          fi
+
+      - name: Redacted Worker access preflight
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -uo pipefail
+          probe_url="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/services/knowrelay"
+          status="$(curl -sS --retry 3 --retry-delay 2 -o /dev/null -w '%{http_code}' \
+            --max-time 30 -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+            "$probe_url" || printf '000')"
+          echo "Worker access probe for knowrelay: HTTP ${status}"
+          case "$status" in
+            200) ;;
+            *)
+              echo "::error::Token cannot access knowrelay Worker (HTTP ${status})."
+              exit 1
+              ;;
+          esac
+
+      - name: Build app with exact commit version.json
+        working-directory: app
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+          node -e '
+            const fs = require("fs");
+            fs.writeFileSync("dist/version.json", JSON.stringify({
+              service: "knowrelay",
+              commit_sha: process.env.GITHUB_SHA,
+              phase: "phase4-production",
+              preview_mode: false
+            }, null, 2) + "\n");
+          '
+
+      - name: Generate throwaway deployment config (keeps routes/account_id out of Git)
+        run: |
+          node -e '
+            const fs = require("fs");
+            const cfg = JSON.parse(fs.readFileSync("worker/wrangler.json", "utf8"));
+            cfg.vars = Object.assign({}, cfg.vars, { APP_COMMIT_SHA: process.env.GITHUB_SHA });
+            cfg.routes = [{ pattern: "knowrelay.elasticbanana.com", custom_domain: true }];
+            fs.writeFileSync("worker/wrangler.deploy.json", JSON.stringify(cfg, null, 2) + "\n");
+          '
+
+      - name: Deploy knowrelay production Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          npx --yes "wrangler@${WRANGLER_VERSION}" deploy \
+            --config worker/wrangler.deploy.json \
+            --no-x-provision --no-x-auto-create \
+            --message "KnowRelay production ${GITHUB_SHA}"
+
+      - name: Verify live commit SHA matches deployed revision
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 12); do
+            if curl -fsS https://knowrelay.elasticbanana.com/version.json > "$RUNNER_TEMP/version.json"; then
+              break
+            fi
+            sleep 5
+          done
+          cat "$RUNNER_TEMP/version.json"
+          node -e '
+            const fs = require("fs");
+            const v = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/version.json", "utf8"));
+            if (v.commit_sha !== process.env.GITHUB_SHA) {
+              console.error("Live commit mismatch:", v.commit_sha, "expected:", process.env.GITHUB_SHA);
+              process.exit(1);
+            }
+          '

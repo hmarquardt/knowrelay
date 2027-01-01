@@ -6,13 +6,12 @@
 
 KnowRelay transforms recorded or live demonstrations of human expertise into structured, evidence-backed, interactive, multilingual apprenticeships. It is an Elastic Banana application built for the **Google DeepMind New Year Virtual Hackathon 2027**.
 
-> **Status (Phase 3 on branch `phase3/live-interactive-apprenticeship` — 2026-12-31):** Completed **full Origami Part 1 extraction** (`origami-p3-part1-full`, `00:00–11:54`, 44 actions, 73 evidence intervals, 9 recovery paths, 0 skipped/quarantined), **Gemini Live Interactions API spike & controlled replay eval** (`gemini-live-1` selected, `472 ms` first feedback, real visual perception verified via `input.video.append`, `DELETE` HTTP 200 + `interaction.cancelled`), **owner-gated authenticated token broker & route-scoped CSP/Permissions-Policy**, and upgraded `/learn/` interactive apprenticeship workspace. Phase 3 conservative spend: **`$1.1492`** (`$1.0140` extraction / `$2.50` cap + `$0.1352` Live / `$2.00` cap; total `$4.50` cap). **Technical integration complete; actual owner novice test remains pending (`preliminary_unverified`).** Awaiting owner review before merge, provisioning, or public preview.
+> **Status (Live Production — 2027-01-01):** Deployed to **`https://knowrelay.elasticbanana.com/`** on a dedicated Cloudflare Worker (`knowrelay`) backed by dedicated R2 storage (`knowrelay-media`) serving all three acts' real extracted knowledge packages (still labeled *preliminary, unreviewed*) and attributed WebM videos with HTTP 206 byte-range seeking. Public browsing requires no login. Optional Gemini Live coaching (`gemini-live-1`) is enabled strictly for the owner via constant-time Bearer auth + CSRF/origin checks + `$2.00` spend cap. CFLab Analytics: `as_2AOokX2wx8pDf7Y1r06oEI`. Software license remains pending explicit owner selection.
 >
 > **License:** Pending explicit owner selection (do not assume a final software license yet).
 >
-> **URLs (proposed, not yet provisioned):**
-> - Production: `https://knowrelay.elasticbanana.com`
-> - Preview: `https://knowrelay-preview.hmarquardt.workers.dev`
+> **Live URL:**
+> - Production: `https://knowrelay.elasticbanana.com/`
 
 ## The Three-Act Demonstration
 

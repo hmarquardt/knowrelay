@@ -20,9 +20,14 @@ export function renderAbout(root: HTMLElement): void {
           <h2>Source media attribution</h2>
           <p>
             Raw third-party videos are <strong>not</strong> committed to the public KnowRelay repository.
-            During local development, the studio streams verified copies from git-ignored directories while
-            preserving creator attribution and exact license versions.
+            For reliable byte-range streaming without hotlinking legacy Ogg Theora containers, KnowRelay
+            serves attributed WebM copies from a dedicated Cloudflare R2 bucket (<span class="mono">knowrelay-media</span>)
+            under their respective Creative Commons ShareAlike licenses:
           </p>
+          <ul>
+            <li><strong>Act I &amp; Act II WebM files:</strong> Original Wikimedia Commons WebM recordings redistributed with full creator attribution and license links.</li>
+            <li><strong>Act III Origami WebM files:</strong> Source-aligned (<span class="mono">offset=0</span>) VP9/Opus transcodes of Slashme’s Ogg Theora recordings for browser compatibility, redistributed under <strong>CC BY-SA 3.0</strong>.</li>
+          </ul>
           <div class="data-table-wrap">
             <table class="data-table">
               <thead>
@@ -68,7 +73,7 @@ export function renderAbout(root: HTMLElement): void {
 
           <h2>Privacy &amp; software licensing status</h2>
           <ul>
-            <li><strong>Analytics:</strong> CFLab Analytics integration is inert in local and preview builds and requires an explicit owner-registered Site ID before activation.</li>
+            <li><strong>Analytics:</strong> Cookieless CFLab Analytics (<span class="mono">as_2AOokX2wx8pDf7Y1r06oEI</span>) honors Do Not Track and Global Privacy Control, captures only standard UTM parameters, and stays inert on <span class="mono">localhost</span>, <span class="mono">127.0.0.1</span>, preview hosts, and <span class="mono">404</span> pages.</li>
             <li><strong>Credentials &amp; paid inference:</strong> Long-lived Gemini keys never enter the browser. Phase 3 Live coaching uses an owner-authenticated local token broker that fails closed by default; real novice learning outcomes remain marked <em>preliminary_unverified</em> until the owner completes the test.</li>
             <li><strong>Software license:</strong> Final software license selection is deferred pending competition eligibility confirmation.</li>
           </ul>

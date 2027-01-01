@@ -215,7 +215,7 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
       </div>
       <div class="tag-row">
         <span class="tag ${fetched.mode === "local_api" ? "tag-observed_action" : "tag-neutral"}">${
-          fetched.mode === "local_api" ? "Local Phase 1 Extraction" : "Synthetic Preview Fixture"
+          fetched.mode === "local_api" ? "Published Extraction" : "Synthetic Preview Fixture"
         }</span>
         <span class="tag tag-neutral">${escapeHtml(reviewStatusLabel(view.review_summary.overall_status))}</span>
       </div>
