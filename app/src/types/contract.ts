@@ -41,6 +41,18 @@ export interface LocalizedText {
   translations: Record<string, TranslationEntry>;
 }
 
+export interface EvidenceTranslationEntry {
+  language: string;
+  /** Faithful literal translation of source_excerpt (never a technical reinterpretation). */
+  literal_translation?: string | null;
+  /** Target-language rendering of the visible action observation. */
+  visual_observation?: string | null;
+  /** Target-language explanation of why this video moment matters. */
+  why_video_matters?: string | null;
+  ambiguities?: string[];
+  provenance?: TranslationProvenance | null;
+}
+
 export interface SourceMediaRecord {
   media_id: string;
   title: string;
@@ -111,6 +123,7 @@ export interface EvidenceExplorerEntry {
   speaker_label?: string | null;
   source_excerpt?: string | null;
   english_gloss?: string | null;
+  translations?: Record<string, EvidenceTranslationEntry>;
   visual_observation: string;
   verification_source?: string | null;
   linked_action_ids: string[];

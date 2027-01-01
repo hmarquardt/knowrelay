@@ -6,7 +6,12 @@
  * without fabricating differences.
  */
 
-import type { AppPackageView, EpistemicStatus, EvidenceExplorerEntry } from "../types/contract";
+import type {
+  AppPackageView,
+  EpistemicStatus,
+  EvidenceExplorerEntry,
+  EvidenceTranslationEntry,
+} from "../types/contract";
 
 export type TacitCategory =
   | "non_verbal"
@@ -27,6 +32,10 @@ export interface TacitMoment {
   category_label: string;
   epistemic_status: EpistemicStatus;
   transcript_text: string;
+  source_excerpt: string | null;
+  has_spoken_transcript: boolean;
+  transcript_source_language?: string | null;
+  translations: Record<string, EvidenceTranslationEntry>;
   visual_observation: string;
   why_beyond_transcript: string;
   linked_action_id: string | null;
@@ -117,6 +126,7 @@ export function extractTacitMoments(view: AppPackageView): TacitMoment[] {
     const cls = classifyEvidence(ev);
     if (!cls) continue;
     const src = (ev.source_excerpt || "").trim();
+    const hasSpoken = Boolean(src) && ev.excerpt_type !== "none";
     out.push({
       evidence_id: ev.evidence_id,
       media_id: ev.media_id,
@@ -127,6 +137,9 @@ export function extractTacitMoments(view: AppPackageView): TacitMoment[] {
       category_label: CATEGORY_LABELS[cls.category],
       epistemic_status: ev.epistemic_status,
       transcript_text: src || "(No spoken instruction in this interval)",
+      source_excerpt: ev.source_excerpt ?? null,
+      has_spoken_transcript: hasSpoken,
+      translations: ev.translations || {},
       visual_observation: ev.visual_observation,
       why_beyond_transcript: cls.reason,
       linked_action_id: ev.linked_action_ids?.[0] || null,

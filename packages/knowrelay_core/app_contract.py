@@ -17,6 +17,7 @@ from knowrelay_core.models import (
     ConflictingObservation,
     DomainTerm,
     EpistemicStatus,
+    EvidenceTranslation,
     ExcerptType,
     HumanReviewRecord,
     KnowledgePackage,
@@ -66,6 +67,7 @@ class EvidenceExplorerEntry(_StrictModel):
     speaker_label: str | None = None
     source_excerpt: str | None = None
     english_gloss: str | None = None
+    translations: dict[str, EvidenceTranslation] = Field(default_factory=dict)
     visual_observation: str
     verification_source: str | None = None
     linked_action_ids: list[str] = Field(default_factory=list)
@@ -252,6 +254,7 @@ def build_app_package_view(pkg: KnowledgePackage) -> AppPackageView:
                 speaker_label=ev.speaker_label,
                 source_excerpt=ev.source_excerpt,
                 english_gloss=ev.english_gloss,
+                translations=ev.translations,
                 visual_observation=ev.visual_observation,
                 verification_source=ev.verification_source,
                 linked_action_ids=ev_to_actions[ev.evidence_id],

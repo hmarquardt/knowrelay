@@ -126,6 +126,31 @@ class LocalizedText(_StrictModel):
         return self
 
 
+class EvidenceTranslation(_StrictModel):
+    """Target-language rendering of one evidence interval's transcript and video notes.
+
+    `literal_translation` is a faithful literal translation of `source_excerpt` that
+    preserves ambiguity, incomplete speech, and visual references (e.g. "here",
+    "like this"). It must never be replaced by a technical/domain interpretation.
+    """
+
+    language: str = Field(min_length=2, description="Target BCP-47 language tag.")
+    literal_translation: str | None = Field(
+        default=None,
+        description="Faithful literal translation of the spoken excerpt; null when silent.",
+    )
+    visual_observation: str | None = Field(
+        default=None,
+        description="Target-language rendering of the visible action observation.",
+    )
+    why_video_matters: str | None = Field(
+        default=None,
+        description="Target-language explanation of why the video moment matters.",
+    )
+    ambiguities: list[str] = Field(default_factory=list)
+    provenance: TranslationProvenance | None = None
+
+
 class SourceMediaRecord(_StrictModel):
     media_id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{1,63}$")
     title: str = Field(min_length=1)
@@ -170,8 +195,19 @@ class EvidenceReference(_StrictModel):
     )
     visual_observation: str = Field(min_length=1)
     english_gloss: str | None = None
+    translations: dict[str, EvidenceTranslation] = Field(default_factory=dict)
     derivative_clip_id: str | None = None
     verification_source: str | None = None
+
+    @model_validator(mode="after")
+    def validate_translation_keys(self) -> EvidenceReference:
+        for lang_key, entry in self.translations.items():
+            if lang_key != entry.language:
+                raise ValueError(
+                    f"Evidence '{self.evidence_id}' translation key '{lang_key}' does not "
+                    f"match entry.language '{entry.language}'."
+                )
+        return self
 
     @model_validator(mode="after")
     def validate_range_and_verification(self) -> EvidenceReference:

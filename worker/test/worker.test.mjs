@@ -778,3 +778,109 @@ test("admin dashboard authorization, enriched metrics, inference pause, and sess
   );
   assert.equal(resumedLive.status, 201);
 });
+
+test("evidence translation endpoint generates once, persists literal translations, and reuses cache", async () => {
+  const baseView = {
+    package_id: "demo-grafting-01",
+    title: { source_language: "pt-BR", source_text: "Enxertia", translations: {} },
+    languages: [
+      { code: "pt-BR", is_source: true, display_label: "Português (Brasil)" },
+      { code: "en", is_source: false, display_label: "English" },
+    ],
+    evidence_explorer: [
+      {
+        evidence_id: "ev_1",
+        media_id: "m1",
+        start_ms: 1000,
+        end_ms: 5000,
+        timestamp_label: "00:01–00:05",
+        modality: "audiovisual",
+        epistemic_status: "spoken_instruction",
+        excerpt_type: "verbatim_quotation",
+        source_excerpt: "Inglês simples, você pega aqui, ó.",
+        english_gloss: "Simple whip graft, you take it here, look.",
+        visual_observation: "Demonstrator slices a diagonal bevel with a razor blade.",
+        linked_action_ids: ["act_1"],
+        linked_claim_ids: [],
+      },
+    ],
+  };
+  const bucket = createInMemoryBucket({
+    "packages/demo-grafting-01.view.json": JSON.stringify(baseView),
+  });
+  const env = makeEnv({ MEDIA_BUCKET: bucket });
+  let calls = 0;
+  const fakeFetch = async (url) => {
+    calls += 1;
+    assert.match(String(url), /gemini-3\.8-flash:generateContent/);
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    items: [
+                      {
+                        id: "ev_1",
+                        literal_translation: "Simple English, you take here, look.",
+                        visual_observation:
+                          "Demonstrator slices a diagonal bevel with a razor blade.",
+                        why_video_matters:
+                          "Speech points visually (“here / like this / ó”). Shows exact spatial geometry, angle, or alignment that words alone leave vague.",
+                        ambiguities: [],
+                      },
+                    ],
+                  }),
+                },
+              ],
+            },
+            finishReason: "STOP",
+          },
+        ],
+        usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 80, thoughtsTokenCount: 0 },
+      }),
+      { status: 200 },
+    );
+  };
+
+  const first = await handleFetch(
+    new Request(`${ORIGIN}/api/packages/demo-grafting-01/evidence-translations/en`),
+    env,
+    fakeFetch,
+  );
+  assert.equal(first.status, 200);
+  const firstJson = await first.json();
+  assert.equal(firstJson.language, "en");
+  assert.equal(
+    firstJson.translations.ev_1.literal_translation,
+    "Simple English, you take here, look.",
+  );
+  assert.equal(calls, 1);
+
+  // Persisted into R2 package view
+  const persisted = JSON.parse(await bucket.get("packages/demo-grafting-01.view.json").then((o) => o.text()));
+  assert.equal(
+    persisted.evidence_explorer[0].translations.en.literal_translation,
+    "Simple English, you take here, look.",
+  );
+
+  // Second request reuses persisted translation and makes zero inference calls
+  const second = await handleFetch(
+    new Request(`${ORIGIN}/api/packages/demo-grafting-01/evidence-translations/en`),
+    env,
+    fakeFetch,
+  );
+  assert.equal(second.status, 200);
+  assert.equal(calls, 1);
+
+  // Source language is not a translatable target
+  const sourceReq = await handleFetch(
+    new Request(`${ORIGIN}/api/packages/demo-grafting-01/evidence-translations/pt-BR`),
+    env,
+    fakeFetch,
+  );
+  assert.equal(sourceReq.status, 400);
+  assert.equal(calls, 1);
+});

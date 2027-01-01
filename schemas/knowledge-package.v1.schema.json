@@ -634,6 +634,13 @@
           "title": "Start Ms",
           "type": "integer"
         },
+        "translations": {
+          "additionalProperties": {
+            "$ref": "#/$defs/EvidenceTranslation"
+          },
+          "title": "Translations",
+          "type": "object"
+        },
         "verification_source": {
           "anyOf": [
             {
@@ -662,6 +669,80 @@
         "visual_observation"
       ],
       "title": "EvidenceReference",
+      "type": "object"
+    },
+    "EvidenceTranslation": {
+      "additionalProperties": false,
+      "description": "Target-language rendering of one evidence interval's transcript and video notes.\n\n`literal_translation` is a faithful literal translation of `source_excerpt` that\npreserves ambiguity, incomplete speech, and visual references (e.g. \"here\",\n\"like this\"). It must never be replaced by a technical/domain interpretation.",
+      "properties": {
+        "ambiguities": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Ambiguities",
+          "type": "array"
+        },
+        "language": {
+          "description": "Target BCP-47 language tag.",
+          "minLength": 2,
+          "title": "Language",
+          "type": "string"
+        },
+        "literal_translation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Faithful literal translation of the spoken excerpt; null when silent.",
+          "title": "Literal Translation"
+        },
+        "provenance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TranslationProvenance"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "visual_observation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Target-language rendering of the visible action observation.",
+          "title": "Visual Observation"
+        },
+        "why_video_matters": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Target-language explanation of why the video moment matters.",
+          "title": "Why Video Matters"
+        }
+      },
+      "required": [
+        "language"
+      ],
+      "title": "EvidenceTranslation",
       "type": "object"
     },
     "HumanReviewRecord": {

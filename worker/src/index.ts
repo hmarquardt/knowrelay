@@ -75,6 +75,16 @@ import {
   type WireDraftPackage,
 } from "./extraction.ts";
 import { EXTRACTION_SPEC } from "./generated/extractionSpec.ts";
+import {
+  collectEvidenceTranslations,
+  evidenceHasSpokenTranscript,
+  mergeEvidenceTranslationsIntoPackage,
+  mergeEvidenceTranslationsIntoView,
+  missingEvidenceTranslationIds,
+  requestEvidenceTranslations,
+  type EvidenceForTranslation,
+  type EvidenceTranslationEntry,
+} from "./evidenceTranslation.ts";
 
 export interface R2ObjectLike {
   key: string;
@@ -1674,6 +1684,57 @@ export async function handleFetch(
               )
             : baseCompiled;
 
+        // One-time persisted literal evidence/transcript translations for every
+        // distinct target language selected at upload time (no per-visit cost).
+        if (env.GEMINI_API_KEY && detectedSrc !== "und") {
+          const viewEvidence = ((finalCompiled.appPackageView as Record<string, unknown>)
+            .evidence_explorer || []) as Array<Record<string, unknown>>;
+          const allTargets = [...new Set([primaryTarget, ...extraTargets])].filter(
+            (lang) => lang && lang !== detectedSrc,
+          );
+          for (const lang of allTargets) {
+            if (missingEvidenceTranslationIds(viewEvidence as unknown as EvidenceForTranslation[], lang).length === 0) {
+              continue;
+            }
+            try {
+              const generated = await requestEvidenceTranslations({
+                evidence: ((finalCompiled.appPackageView as Record<string, unknown>)
+                  .evidence_explorer || []) as unknown as EvidenceForTranslation[],
+                targetLanguage: lang,
+                modelId: job.model_id,
+                apiKey: env.GEMINI_API_KEY,
+                fetchImpl,
+                apiBase: GEMINI_API_BASE,
+                nowIso,
+              });
+              if (Object.keys(generated.entries).length > 0) {
+                mergeEvidenceTranslationsIntoView(
+                  finalCompiled.appPackageView as Record<string, unknown>,
+                  generated.entries,
+                  lang,
+                );
+                mergeEvidenceTranslationsIntoPackage(
+                  finalCompiled.knowledgePackage as Record<string, unknown>,
+                  generated.entries,
+                  lang,
+                );
+                const txCost = computeActualExtractionCostUsd(
+                  job.model_id,
+                  generated.usage.inputTokens,
+                  generated.usage.outputTokens,
+                  generated.usage.thinkingTokens,
+                );
+                totalIn += generated.usage.inputTokens;
+                totalOut += generated.usage.outputTokens;
+                totalThink += generated.usage.thinkingTokens;
+                totalCostUsd = Number((totalCostUsd + txCost).toFixed(6));
+              }
+            } catch {
+              // Extraction still succeeds; the lazy persisted translation endpoint can fill gaps later.
+            }
+          }
+        }
+
         await settleReservationAtomic(env.DB!, {
           reservationId: reserveId,
           actualMicros: usdToMicros(totalCostUsd),
@@ -2235,6 +2296,129 @@ export async function handleFetch(
       previewMode,
       noIndex: true,
     });
+  }
+
+  // On-demand, persisted literal evidence/transcript translations.
+  // The first visitor requesting a missing language triggers one Gemini translation
+  // call; the merged result is stored back into the R2 package view so subsequent
+  // visits and language toggles incur zero inference cost.
+  const evidenceTxMatch =
+    /^\/api\/packages\/([a-z0-9][a-z0-9_-]{2,80})\/evidence-translations\/([A-Za-z0-9-]{2,16})$/.exec(path);
+  if (evidenceTxMatch && (request.method === "GET" || request.method === "POST")) {
+    const slug = evidenceTxMatch[1];
+    const lang = evidenceTxMatch[2];
+    if (!env.MEDIA_BUCKET) {
+      return jsonResponse({ error: "media_bucket_unavailable" }, 503, { previewMode, noIndex: true });
+    }
+    const userPkg =
+      env.DB && env.MEDIA_BUCKET ? await getUserPackage(env.DB, slug) : null;
+    if (userPkg && userPkg.visibility === "private") {
+      const auth = await resolveAuthenticatedUser(request, env);
+      if (!auth || (auth.user.google_sub !== userPkg.owner_sub && !auth.user.is_owner)) {
+        return jsonResponse({ error: "package_not_found", package_id: slug }, 404, {
+          previewMode,
+          noIndex: true,
+        });
+      }
+    }
+    const viewKey = userPkg ? userPkg.r2_view_key : `packages/${slug}.view.json`;
+    const packageKey = userPkg ? userPkg.r2_package_key : `packages/${slug}.package.json`;
+    const viewObj = await env.MEDIA_BUCKET.get(viewKey);
+    if (!viewObj) {
+      return jsonResponse({ error: "package_not_found", package_id: slug }, 404, {
+        previewMode,
+        noIndex: true,
+      });
+    }
+    const view = JSON.parse(await viewObj.text()) as Record<string, unknown>;
+    const languages = (view.languages || []) as Array<{ code?: string; is_source?: boolean }>;
+    const title = (view.title || {}) as { source_language?: string };
+    const sourceLang =
+      languages.find((l) => l.is_source)?.code || title.source_language || "und";
+    if (!languages.some((l) => l.code === lang)) {
+      return jsonResponse(
+        { error: "unsupported_language", message: `Language '${lang}' is not listed on this package.` },
+        400,
+        { previewMode, noIndex: true },
+      );
+    }
+    if (lang === sourceLang) {
+      return jsonResponse(
+        { error: "source_language_not_translatable", language: lang },
+        400,
+        { previewMode, noIndex: true },
+      );
+    }
+    const evidence = (view.evidence_explorer || []) as Array<Record<string, unknown>>;
+    const evidenceForTx = evidence as unknown as Array<
+      EvidenceForTranslation & { translations?: Record<string, EvidenceTranslationEntry> }
+    >;
+    let entries = collectEvidenceTranslations(evidenceForTx, lang);
+    const missing = missingEvidenceTranslationIds(evidenceForTx, lang);
+    if (missing.length > 0) {
+      if (env.INFERENCE_ENABLED !== "true" || !env.GEMINI_API_KEY) {
+        return jsonResponse(
+          {
+            error: "evidence_translation_unavailable",
+            message: "Translation persistence requires enabled Gemini inference.",
+            missing_ids: missing,
+          },
+          503,
+          { previewMode, noIndex: true },
+        );
+      }
+      if (env.DB) {
+        const pool = await getGlobalPoolSummary(env.DB).catch(() => null);
+        if (pool?.inference_paused) {
+          return jsonResponse({ error: "inference_paused" }, 503, { previewMode, noIndex: true });
+        }
+      }
+      const missingSet = new Set(missing);
+      const subset = evidence.filter((ev) => missingSet.has(String(ev.evidence_id)));
+      const onlySpokenOrVisual = subset.filter(
+        (ev) =>
+          evidenceHasSpokenTranscript(ev as unknown as EvidenceForTranslation) ||
+          Boolean(String(ev.visual_observation || "").trim()),
+      );
+      try {
+        const generated = await requestEvidenceTranslations({
+          evidence: onlySpokenOrVisual as unknown as EvidenceForTranslation[],
+          targetLanguage: lang,
+          modelId: "gemini-3.8-flash",
+          apiKey: env.GEMINI_API_KEY,
+          fetchImpl,
+          apiBase: GEMINI_API_BASE,
+          nowIso: new Date().toISOString(),
+        });
+        mergeEvidenceTranslationsIntoView(view, generated.entries, lang);
+        entries = collectEvidenceTranslations(evidenceForTx, lang);
+        await env.MEDIA_BUCKET.put(viewKey, JSON.stringify(view, null, 2) + "\n", {
+          httpMetadata: { contentType: "application/json; charset=utf-8" },
+        });
+        const pkgObj = await env.MEDIA_BUCKET.get(packageKey);
+        if (pkgObj) {
+          const pkg = JSON.parse(await pkgObj.text()) as Record<string, unknown>;
+          mergeEvidenceTranslationsIntoPackage(pkg, generated.entries, lang);
+          await env.MEDIA_BUCKET.put(packageKey, JSON.stringify(pkg, null, 2) + "\n", {
+            httpMetadata: { contentType: "application/json; charset=utf-8" },
+          });
+        }
+      } catch (err) {
+        return jsonResponse(
+          {
+            error: "evidence_translation_failed",
+            message: err instanceof Error ? err.message : "Translation request failed.",
+          },
+          502,
+          { previewMode, noIndex: true },
+        );
+      }
+    }
+    return jsonResponse(
+      { language: lang, translations: entries, complete: true },
+      200,
+      { previewMode, noIndex: true },
+    );
   }
 
   if (path.startsWith("/api/packages/")) {

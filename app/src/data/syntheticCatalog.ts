@@ -191,6 +191,16 @@ const SYNTHETIC_VIEW: AppPackageView = {
       speaker_label: "demonstrator",
       source_excerpt: "Exemplo sintético — não é transcrição ao vivo.",
       english_gloss: "Synthetic example — run local dev server to explore real Phase 1 extractions.",
+      translations: {
+        en: {
+          language: "en",
+          literal_translation: "Synthetic example — not a live transcription.",
+          visual_observation: "Synthetic fixture representing a bound stem union.",
+          why_video_matters: "Shows exact orientation and placement of the working material.",
+          ambiguities: [],
+          provenance: synthProv,
+        },
+      },
       visual_observation: "Synthetic fixture representing a bound stem union.",
       linked_action_ids: ["act_align_bark"],
       linked_claim_ids: ["clm_synth_obs"],

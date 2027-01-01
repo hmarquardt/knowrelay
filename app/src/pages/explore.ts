@@ -10,10 +10,22 @@ import {
 import { extractPackageSlug } from "../lib/routing";
 import { extractTacitMoments } from "../lib/tacit";
 import { getSourceDisplay, getTranslation, packageTitleText, resolveText } from "../lib/text";
+import {
+  isSameLanguage,
+  languageDisplayName,
+  momentsMissingTargetTranslation,
+  resolveSourceLanguage,
+  resolveTargetLanguage,
+  resolveTargetObservedText,
+  resolveTargetWhyVideoMatters,
+  resolveTranscriptText,
+  shouldShowTranscriptToggle,
+} from "../lib/transcriptLanguage";
 import { computeAlignedScrollTop, resolvePlaybackSync } from "../lib/videoSync";
 import type {
   AppPackageView,
   EvidenceExplorerEntry,
+  EvidenceTranslationEntry,
   LocalizedText,
   ProcedureOutlineItem,
 } from "../types/contract";
@@ -35,6 +47,8 @@ interface ExplorerState {
   playbackActiveEvidenceIds: string[];
   claimFilter: string;
   mediaUnavailable: boolean;
+  /** Selected Beyond-the-transcript toggle language; null defaults to target language. */
+  tacitTranscriptLang: string | null;
 }
 
 interface DraftInfo {
@@ -269,6 +283,7 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
     playbackActiveEvidenceIds: [],
     claimFilter: "all",
     mediaUnavailable: false,
+    tacitTranscriptLang: null,
   };
 
   titleEl.textContent = packageTitleText(view.title, "en");
@@ -620,7 +635,10 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
     `;
   }
 
-  function alignCardToAnchor(cardEl: HTMLElement, options: { smooth: boolean }): void {
+  function alignCardToAnchor(
+    cardEl: HTMLElement,
+    options: { smooth: boolean; instant?: boolean },
+  ): void {
     const anchorTop = isDesktopSplit()
       ? videoStageEl.getBoundingClientRect().top
       : panelEl.getBoundingClientRect().top;
@@ -630,6 +648,15 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
       anchorTop,
       maxScrollTop: panelEl.scrollHeight - panelEl.clientHeight,
     });
+    if (options.instant) {
+      // CSS `scroll-behavior: smooth` also affects `behavior: "auto"`; temporarily
+      // override it so a transcript language toggle never animates/jumps the anchor.
+      const previous = panelEl.style.scrollBehavior;
+      panelEl.style.scrollBehavior = "auto";
+      panelEl.scrollTop = targetTop;
+      panelEl.style.scrollBehavior = previous;
+      return;
+    }
     panelEl.scrollTo({ top: targetTop, behavior: options.smooth ? "smooth" : "auto" });
   }
 
@@ -1176,17 +1203,129 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
     `;
   }
 
+  const tacitHydrationInFlight = new Set<string>();
+
+  function updateTacitLanguageInPlace(): void {
+    const sourceLang = resolveSourceLanguage(view);
+    const targetLang = resolveTargetLanguage(view, state.activeLang);
+    const activeLang = state.tacitTranscriptLang || targetLang;
+    const momentById = new Map(tacitMoments.map((m) => [m.evidence_id, m]));
+    const useSource = isSameLanguage(activeLang, sourceLang);
+
+    panelEl.querySelectorAll<HTMLButtonElement>(".transcript-lang-btn").forEach((btn) => {
+      const mode = btn.dataset.transcriptMode;
+      const active = mode === "source" ? useSource : !useSource;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+
+    const activeLabel = languageDisplayName(activeLang, view);
+    panelEl.querySelectorAll<HTMLElement>("[data-tacit-transcript-label]").forEach((el) => {
+      el.textContent = `Transcript alone · ${activeLabel}`;
+    });
+    panelEl.querySelectorAll<HTMLElement>("[data-tacit-transcript]").forEach((el) => {
+      const id = el.dataset.tacitTranscript || "";
+      const moment = momentById.get(id);
+      if (!moment) return;
+      el.textContent = resolveTranscriptText(moment, activeLang, sourceLang);
+    });
+    panelEl.querySelectorAll<HTMLElement>("[data-tacit-observed]").forEach((el) => {
+      const id = el.dataset.tacitObserved || "";
+      const moment = momentById.get(id);
+      if (!moment) return;
+      el.textContent = resolveTargetObservedText(moment, targetLang);
+    });
+    panelEl.querySelectorAll<HTMLElement>("[data-tacit-why]").forEach((el) => {
+      const id = el.dataset.tacitWhy || "";
+      const moment = momentById.get(id);
+      if (!moment) return;
+      el.textContent = resolveTargetWhyVideoMatters(moment, targetLang);
+    });
+
+    // Preserve classes/selection/video state untouched; only re-align the anchored card
+    // in case translated text changed its height.
+    const anchorCard =
+      panelEl.querySelector<HTMLElement>(".tacit-card.is-playback-primary") ||
+      panelEl.querySelector<HTMLElement>(".tacit-card.is-selected");
+    if (anchorCard) alignCardToAnchor(anchorCard, { smooth: false, instant: true });
+  }
+
+  async function hydrateTacitTargetTranslations(targetLang: string): Promise<void> {
+    if (draftInfo) return;
+    const missing = momentsMissingTargetTranslation(tacitMoments, targetLang);
+    if (missing.length === 0) return;
+    const cacheKey = `${view.package_id}:${targetLang}`;
+    if (tacitHydrationInFlight.has(cacheKey)) return;
+    tacitHydrationInFlight.add(cacheKey);
+    try {
+      const res = await fetch(
+        `/api/packages/${encodeURIComponent(view.package_id)}/evidence-translations/${encodeURIComponent(targetLang)}`,
+        { credentials: "same-origin", headers: { Accept: "application/json" } },
+      );
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        translations?: Record<string, EvidenceTranslationEntry>;
+      };
+      if (!data.translations) return;
+      for (const ev of view.evidence_explorer) {
+        const entry = data.translations[ev.evidence_id];
+        if (entry) ev.translations = { ...(ev.translations || {}), [targetLang]: entry };
+      }
+      for (const moment of tacitMoments) {
+        const entry = data.translations[moment.evidence_id];
+        if (entry) {
+          moment.translations = { ...moment.translations, [targetLang]: entry };
+        }
+      }
+      if (state.activeTab === "tacit") updateTacitLanguageInPlace();
+    } catch {
+      // Keep existing content; no repeated inference happens client-side.
+    } finally {
+      tacitHydrationInFlight.delete(cacheKey);
+    }
+  }
+
   function renderTacitTab(): string {
     if (tacitMoments.length === 0) {
       return `<p class="muted">No non-verbal or visual-pointer intervals were identified in this package.</p>`;
     }
+    const sourceLang = resolveSourceLanguage(view);
+    const targetLang = resolveTargetLanguage(view, state.activeLang);
+    const showToggle = shouldShowTranscriptToggle(tacitMoments, sourceLang, targetLang);
+    if (
+      !state.tacitTranscriptLang ||
+      (!isSameLanguage(state.tacitTranscriptLang, sourceLang) &&
+        !isSameLanguage(state.tacitTranscriptLang, targetLang))
+    ) {
+      state.tacitTranscriptLang = targetLang;
+    }
+    const activeTranscriptLang = state.tacitTranscriptLang;
+    const useSource = isSameLanguage(activeTranscriptLang, sourceLang);
+    const sourceLabel = languageDisplayName(sourceLang, view);
+    const targetLabel = languageDisplayName(targetLang, view);
+    const activeLabel = languageDisplayName(activeTranscriptLang, view);
+
+    const toggleHtml = showToggle
+      ? `<div class="tacit-language-toolbar">
+          <span class="tacit-language-label" id="tacit-language-label">Transcript language</span>
+          <div class="transcript-language-toggle" id="tacit-language-toggle" role="group" aria-labelledby="tacit-language-label">
+            <button type="button" class="transcript-lang-btn${useSource ? " is-active" : ""}" data-transcript-mode="source" data-lang-code="${escapeHtml(sourceLang)}" aria-pressed="${useSource ? "true" : "false"}">${escapeHtml(sourceLabel)}</button>
+            <button type="button" class="transcript-lang-btn${!useSource ? " is-active" : ""}" data-transcript-mode="target" data-lang-code="${escapeHtml(targetLang)}" aria-pressed="${!useSource ? "true" : "false"}">${escapeHtml(targetLabel)}</button>
+          </div>
+        </div>`
+      : "";
+
     return `
       <div class="notice">
         <p><strong>Beyond the transcript:</strong> Real moments where video reveals hand placement, tool angle, spatial alignment, visual inspection, or silent technique that spoken words alone leave incomplete. All items carry their epistemic label and link directly to the source footage.</p>
       </div>
+      ${toggleHtml}
       ${tacitMoments
         .map((m) => {
           const isLive = state.playbackActiveEvidenceIds.includes(m.evidence_id);
+          const observedText = resolveTargetObservedText(m, targetLang);
+          const whyText = resolveTargetWhyVideoMatters(m, targetLang);
+          const transcriptText = resolveTranscriptText(m, activeTranscriptLang, sourceLang);
           return `
             <article class="evidence-card tacit-card${m.evidence_id === state.selectedEvidenceId ? " is-selected" : ""}${isLive ? " is-playback-active" : ""}" data-evidence-id="${escapeHtml(m.evidence_id)}">
               <div class="action-title-row">
@@ -1198,15 +1337,15 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
               </div>
               <div class="bilingual-grid">
                 <div class="lang-pane">
-                  <div class="lang-pane-label">Transcript alone</div>
-                  <div class="muted">${escapeHtml(m.transcript_text)}</div>
+                  <div class="lang-pane-label" data-tacit-transcript-label>Transcript alone · ${escapeHtml(activeLabel)}</div>
+                  <div class="muted" data-tacit-transcript="${escapeHtml(m.evidence_id)}">${escapeHtml(transcriptText)}</div>
                 </div>
                 <div class="lang-pane">
                   <div class="lang-pane-label">Observed in video (multimodal)</div>
-                  <div>${escapeHtml(m.visual_observation)}</div>
+                  <div data-tacit-observed="${escapeHtml(m.evidence_id)}">${escapeHtml(observedText)}</div>
                 </div>
               </div>
-              <p class="muted mt-sm"><strong>Why video matters here:</strong> ${escapeHtml(m.why_beyond_transcript)}</p>
+              <p class="muted mt-sm"><strong>Why video matters here:</strong> <span data-tacit-why="${escapeHtml(m.evidence_id)}">${escapeHtml(whyText)}</span></p>
             </article>`;
         })
         .join("")}
@@ -1266,6 +1405,27 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
       state.claimFilter = claimFilterSel.value;
       renderInspector();
     });
+
+    if (state.activeTab === "tacit") {
+      panelEl
+        .querySelectorAll<HTMLButtonElement>(".transcript-lang-btn")
+        .forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const sourceLang = resolveSourceLanguage(view);
+            const targetLang = resolveTargetLanguage(view, state.activeLang);
+            state.tacitTranscriptLang =
+              btn.dataset.transcriptMode === "source" ? sourceLang : targetLang;
+            updateTacitLanguageInPlace();
+            if (btn.dataset.transcriptMode === "target") {
+              void hydrateTacitTargetTranslations(targetLang);
+            }
+          });
+        });
+      const targetLang = resolveTargetLanguage(view, state.activeLang);
+      if (momentsMissingTargetTranslation(tacitMoments, targetLang).length > 0) {
+        void hydrateTacitTargetTranslations(targetLang);
+      }
+    }
   }
 
   shellEl.querySelector<HTMLSelectElement>("#pkg-switcher")?.addEventListener("change", (ev) => {
@@ -1275,6 +1435,7 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
 
   shellEl.querySelector<HTMLSelectElement>("#lang-switcher")?.addEventListener("change", (ev) => {
     state.activeLang = (ev.target as HTMLSelectElement).value;
+    state.tacitTranscriptLang = null;
     renderInspector();
     updateActiveCueBox((videoEl.currentTime || 0) * 1000);
   });

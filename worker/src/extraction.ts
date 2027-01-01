@@ -1023,6 +1023,7 @@ export function buildAppPackageViewFromPackage(
       speaker_label: ev.speaker_label ?? null,
       source_excerpt: ev.source_excerpt ?? null,
       english_gloss: ev.english_gloss ?? null,
+      translations: (ev.translations as Record<string, unknown>) || {},
       visual_observation: ev.visual_observation,
       verification_source: ev.verification_source ?? null,
       linked_action_ids: evToActions.get(String(ev.evidence_id)) || [],
@@ -1233,6 +1234,7 @@ export function compileDraftToPackageAndView(
           `evidence:${newId}`,
         ),
         english_gloss: ev.english_gloss ? sanitize(ev.english_gloss, [newId], `evidence:${newId}`) : null,
+        translations: {},
         derivative_clip_id: null,
         verification_source: null,
       });
