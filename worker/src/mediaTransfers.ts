@@ -213,19 +213,24 @@ export async function sendVideoToGemini(options: {
   const size = job.file_size_bytes;
   let state = await readTransfer<GeminiTransfer>(db, job.job_id, "gemini");
   if (!state) {
-    const response = await fetchImpl(`${uploadBase}/files`, {
-      method: "POST",
-      redirect: "error",
-      headers: {
-        "x-goog-api-key": apiKey,
-        "X-Goog-Upload-Protocol": "resumable",
-        "X-Goog-Upload-Command": "start",
-        "X-Goog-Upload-Header-Content-Length": String(size),
-        "X-Goog-Upload-Header-Content-Type": job.mime_type === "video/quicktime" ? "video/mov" : job.mime_type,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ file: { display_name: job.job_id } }),
-    });
+    let response: Response;
+    try {
+      response = await fetchImpl(`${uploadBase}/files`, {
+        method: "POST",
+        redirect: "manual",
+        headers: {
+          "x-goog-api-key": apiKey,
+          "X-Goog-Upload-Protocol": "resumable",
+          "X-Goog-Upload-Command": "start",
+          "X-Goog-Upload-Header-Content-Length": String(size),
+          "X-Goog-Upload-Header-Content-Type": job.mime_type === "video/quicktime" ? "video/mov" : job.mime_type,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ file: { display_name: job.job_id } }),
+      });
+    } catch {
+      throw new MediaTransferError("gemini_upload_start_unreachable", 502, "KnowRelay could not reach the Gemini Files upload service.");
+    }
     const uploadUrl = response.headers.get("X-Goog-Upload-URL");
     if (!response.ok || !validUploadUrl(uploadUrl, uploadBase)) {
       throw new MediaTransferError("gemini_upload_start_failed", 502, "Gemini could not start the file transfer.");
@@ -235,7 +240,11 @@ export async function sendVideoToGemini(options: {
       throw new MediaTransferError("gemini_chunk_size_unsupported", 502, "Gemini returned an unsupported chunk size.");
     }
     state = { uploadUrl, offset: 0, granularity };
-    await saveTransfer(db, job.job_id, "gemini", state);
+    try {
+      await saveTransfer(db, job.job_id, "gemini", state);
+    } catch {
+      throw new MediaTransferError("gemini_upload_state_unavailable", 503, "KnowRelay could not save the Gemini upload session.");
+    }
   }
   if (state.uncertain) {
     const query = await fetchImpl(state.uploadUrl, {
