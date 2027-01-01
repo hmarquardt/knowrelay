@@ -82,12 +82,16 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
                 <p id="file-inspect-summary" class="muted" role="status">No file selected yet.</p>
                 <fieldset id="video-preparation" hidden>
                   <legend>Video quality</legend>
-                  <label><input type="radio" name="video-quality" value="optimize" checked />
-                    Optimize <strong>· Recommended</strong> · up to 1080p</label>
+                  <label><input type="radio" name="video-quality" value="original" checked />
+                    Original quality <strong>· Recommended</strong> · upload unchanged</label>
+                  <label><input type="radio" name="video-quality" value="optimize" />
+                    Optimize with FFmpeg WASM · up to 1080p</label>
                   <label><input type="radio" name="video-quality" value="smaller" />
-                    Smaller file · up to 720p</label>
-                  <label><input type="radio" name="video-quality" value="original" />
-                    Original quality · upload unchanged</label>
+                    Smaller file with FFmpeg WASM · up to 720p</label>
+                  <p class="muted">
+                    Optional local compression runs FFmpeg WebAssembly on this device and can be slow on
+                    mobile devices. If compression increases the file size, we recommend uploading the original.
+                  </p>
                   <p id="optimization-estimate" class="muted"></p>
                   <div class="act-actions">
                     <button type="button" class="btn btn-sm" id="prepare-video">Optimize locally</button>
@@ -95,7 +99,7 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
                     <button type="button" class="btn btn-sm" id="accept-optimization" hidden>Use optimized video</button>
                   </div>
                   <progress id="optimization-progress" aria-label="Video optimization" max="100" hidden></progress>
-                  <p id="optimization-status" class="muted" role="status">Optimization runs on this device and uses no AI credits.</p>
+                  <p id="optimization-status" class="muted" role="status">Original quality is selected. Local optimization is optional, runs on this device, and uses no AI credits.</p>
                   <video id="optimization-preview" aria-label="Video preview" controls playsinline preload="metadata" hidden></video>
                   <a class="btn btn-sm" id="download-optimized" hidden>Download optimized copy</a>
                   <p class="muted"><a href="/about/#browser-video">FFmpeg license and source</a></p>
@@ -528,7 +532,7 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
 
   function selectedPreset(): VideoPreset | "original" {
     const value = prep.querySelector<HTMLInputElement>('input[name="video-quality"]:checked')?.value;
-    return value === "smaller" || value === "original" ? value : "optimize";
+    return value === "optimize" || value === "smaller" ? value : "original";
   }
 
   function updatePreparation(): void {
@@ -626,8 +630,8 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
       original = { ...info, ...selected };
       chooseVideo(original);
       prepStatus.textContent = Math.max(info.width, info.height) >= 3840
-        ? "This 4K recording may take several minutes to optimize. Keep this page open, or upload the original."
-        : "Original selected for upload. Optimize on this device to reduce transfer size.";
+        ? "Original quality is selected. Local optimization of this 4K recording may be slow on mobile devices; upload the original to avoid waiting."
+        : "Original quality is selected for upload. Optional local compression runs on this device and can be slow on mobile devices.";
       showPreview(file);
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -681,7 +685,8 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
       original = { ...result.source, ...input };
       optimized = { result, preset };
       showPreview(result.file, true);
-      const sizeNote = result.file.size >= input.file.size ? " The original is smaller for this recording." : "";
+      const sizeNote = result.file.size >= input.file.size
+        ? " Compression increased the file size; we recommend uploading the original instead." : "";
       prepStatus.textContent = `Optimized preview: ${formatVideoBytes(result.file.size)} from ${formatVideoBytes(input.file.size)} · ${result.info.width}×${result.info.height} · ${(result.elapsedMs / 1000).toFixed(1)}s.${result.toneMapped ? " HDR was converted to SDR." : ""}${sizeNote} Review the preview before accepting it.`;
     } catch (error) {
       if (selected !== input) return;

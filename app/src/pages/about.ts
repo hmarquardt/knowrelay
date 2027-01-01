@@ -128,13 +128,18 @@ export function renderAbout(root: HTMLElement): void {
           <h2 id="gemini-heading">Direct Gemini Developer API integration</h2>
           <div class="notice" id="browser-video">
             <strong>Video preparation on your device</strong>
-            <p>Add a Video can run single-threaded FFmpeg WebAssembly in a dedicated browser worker.
-              It reads a local recording in slices and produces a previewable MP4 with its audio
-              and timeline. The browser sends only the version you accept, with a SHA-256 digest,
-              to KnowRelay's resumable upload endpoint.</p>
+            <p>Add a Video uploads the original recording by default. It can optionally run
+              single-threaded FFmpeg WebAssembly in a dedicated browser worker to read a local
+              recording in slices and produce a previewable MP4 with its audio and timeline. The
+              browser sends only the version you accept, with a SHA-256 digest, to KnowRelay's
+              resumable upload endpoint.</p>
             <p>Gemini processes the uploaded rendition to build video-linked instructions and evidence.
               Practice can then use the same video and evidence with Gemini Live coaching.
-              Local optimization uses no Gemini credits.</p>
+              Local optimization uses no Gemini credits, though it can be slow on mobile devices.</p>
+            <p><strong>Architectural limitation:</strong> Optional local compression relies on the
+              uploading device's resources. A scaled production implementation would instead upload
+              directly to object storage and run transcoding asynchronously server-side, rather than
+              depending on mobile device CPU and battery resources.</p>
             <p>The independently distributed FFmpeg build includes x264 and is licensed under
               GPL-2.0-or-later. <a href="/video-tools/ffmpeg/0.12.10/source.tar.gz">Download corresponding FFmpeg source and license notices</a>.</p>
           </div>
