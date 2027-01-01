@@ -21,21 +21,22 @@ export function renderHeader(activePath: string): string {
     .map((l) => {
       const current = l.href === "/" ? activePath === "/" : activePath.startsWith(l.href);
       const cls = `nav-link${l.cta ? " nav-link-cta" : ""}${current ? " is-active" : ""}`;
-      return `<a class="${cls}" href="${l.href}"${current ? ' aria-current="page"' : ""}>${l.label}</a>`;
+      // Explicit tab stops keep the shared menu links reachable in Safari's default tab mode.
+      return `<a class="${cls}" href="${l.href}" tabindex="0"${current ? ' aria-current="page"' : ""}>${l.label}</a>`;
     })
     .join("");
   return `
     <a class="skip-link" href="#main">Skip to content</a>
     <header class="site-header">
       <div class="container header-inner">
-        <a class="brand" href="/">
+        <a class="brand" href="/" tabindex="0">
           ${RELAY_MARK_SVG}
           <span class="brand-text">
             <strong>KnowRelay</strong>
             <span class="brand-sub">Elastic Banana</span>
           </span>
         </a>
-        <a class="nav-link nav-link-cta compact-add-video${createPage ? " is-active" : ""}" href="/create/"${createPage ? ' aria-current="page"' : ""}>
+        <a class="nav-link nav-link-cta compact-add-video${createPage ? " is-active" : ""}" href="/create/" tabindex="0"${createPage ? ' aria-current="page"' : ""}>
           <span aria-hidden="true">+</span> Add Video
         </a>
         <button type="button" class="compact-menu-toggle" aria-label="Menu" aria-expanded="false" aria-controls="kr-primary-nav">
@@ -116,6 +117,7 @@ export function initChrome(root: HTMLElement, activePath: string): void {
         const adminLink = document.createElement("a");
         const isCurrent = activePath.startsWith("/admin/");
         adminLink.href = "/admin/";
+        adminLink.tabIndex = 0;
         adminLink.className = `nav-link${isCurrent ? " is-active" : ""}`;
         adminLink.textContent = "Admin";
         if (isCurrent) adminLink.setAttribute("aria-current", "page");
@@ -149,7 +151,7 @@ export function initChrome(root: HTMLElement, activePath: string): void {
         window.location.reload();
       });
     } else if (auth.google_configured) {
-      slot.innerHTML = `<a class="auth-google-btn" href="${escapeHtml(signInWithGoogleUrl())}">${GOOGLE_G_SVG}<span>Sign in</span></a>`;
+      slot.innerHTML = `<a class="auth-google-btn" href="${escapeHtml(signInWithGoogleUrl())}" tabindex="0">${GOOGLE_G_SVG}<span>Sign in</span></a>`;
     } else {
       slot.innerHTML = `<span class="auth-pending-chip" title="Google Sign-In setup in progress">Guest mode</span>`;
     }
