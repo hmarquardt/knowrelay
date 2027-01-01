@@ -22,14 +22,16 @@ function makeEnv(overrides = {}) {
         const u = new URL(req.url);
         if (
           u.pathname === "/" ||
-          u.pathname === "/explore/index.html" ||
-          u.pathname === "/learn/index.html" ||
-          u.pathname.startsWith("/learn/")
+          u.pathname === "/explore/" ||
+          u.pathname === "/learn/"
         ) {
           return new Response("<!doctype html><h1>ok</h1>", {
             status: 200,
             headers: { "Content-Type": "text/html; charset=utf-8" },
           });
+        }
+        if (u.pathname === "/explore/index.html" || u.pathname === "/learn/index.html") {
+          return new Response(null, { status: 307, headers: { Location: u.pathname.replace(/index\.html$/, "") } });
         }
         return new Response("<h1>404</h1>", {
           status: 404,

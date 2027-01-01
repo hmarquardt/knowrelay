@@ -678,9 +678,15 @@ export async function handleFetch(
   }
 
   let assetRes = await env.ASSETS.fetch(request);
-  if (assetRes.status === 404 && (path.startsWith("/explore/") || path.startsWith("/learn/"))) {
-    const shellPath = path.startsWith("/explore/") ? "/explore/index.html" : "/learn/index.html";
-    const shellReq = new Request(new URL(shellPath, url.origin).toString(), request);
+  if (
+    assetRes.status === 404 &&
+    (path.startsWith("/explore/") || path.startsWith("/learn/")) &&
+    !path.endsWith(".html")
+  ) {
+    // With html_handling: "auto-trailing-slash", fetching "/explore/" or "/learn/"
+    // returns HTTP 200 directly (whereas "/explore/index.html" returns a 307 redirect).
+    const shellPath = path.startsWith("/explore/") ? "/explore/" : "/learn/";
+    const shellReq = new Request(new URL(shellPath, url.origin).toString(), { method: "GET" });
     const candidate = await env.ASSETS.fetch(shellReq);
     if (candidate.status === 200) {
       assetRes = candidate;
