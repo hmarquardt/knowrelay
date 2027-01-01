@@ -926,4 +926,5 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
   }
   renderAccessPanel();
   updateButtons();
+  if (unlocked && inspected) void runEstimate();
 }
