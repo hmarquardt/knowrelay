@@ -1252,8 +1252,12 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
 
   async function hydrateTacitTargetTranslations(targetLang: string): Promise<void> {
     if (draftInfo) return;
+    const sourceLang = resolveSourceLanguage(view);
+    if (!shouldShowTranscriptToggle(tacitMoments, sourceLang, targetLang)) return;
     const missing = momentsMissingTargetTranslation(tacitMoments, targetLang);
     if (missing.length === 0) return;
+    // Observed/Why fall back naturally when the toggle is hidden; only fetch when
+    // the target language differs from source and spoken transcripts are present.
     const cacheKey = `${view.package_id}:${targetLang}`;
     if (tacitHydrationInFlight.has(cacheKey)) return;
     tacitHydrationInFlight.add(cacheKey);
@@ -1421,8 +1425,12 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
             }
           });
         });
+      const sourceLang = resolveSourceLanguage(view);
       const targetLang = resolveTargetLanguage(view, state.activeLang);
-      if (momentsMissingTargetTranslation(tacitMoments, targetLang).length > 0) {
+      if (
+        shouldShowTranscriptToggle(tacitMoments, sourceLang, targetLang) &&
+        momentsMissingTargetTranslation(tacitMoments, targetLang).length > 0
+      ) {
         void hydrateTacitTargetTranslations(targetLang);
       }
     }

@@ -2354,6 +2354,13 @@ export async function handleFetch(
       EvidenceForTranslation & { translations?: Record<string, EvidenceTranslationEntry> }
     >;
     let entries = collectEvidenceTranslations(evidenceForTx, lang);
+    if (!evidenceForTx.some((ev) => evidenceHasSpokenTranscript(ev))) {
+      return jsonResponse(
+        { language: lang, translations: entries, complete: true, skipped: "no_spoken_transcript" },
+        200,
+        { previewMode, noIndex: true },
+      );
+    }
     const missing = missingEvidenceTranslationIds(evidenceForTx, lang);
     if (missing.length > 0) {
       if (env.INFERENCE_ENABLED !== "true" || !env.GEMINI_API_KEY) {
