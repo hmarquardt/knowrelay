@@ -1,17 +1,18 @@
 import { fetchLibraryIndex, fetchPackageView, resolveMediaSrc } from "../lib/api";
-import { initChrome, renderFooter, renderHeader } from "../lib/brand";
+import { fetchAuthState, formatUsd, signInWithGoogleUrl } from "../lib/authClient";
+import { GOOGLE_G_SVG, initChrome, renderFooter, renderHeader } from "../lib/brand";
 import {
+  assessCoachingReadiness,
   buildBoundedStepContext,
   observationCategoryLabel,
 } from "../lib/coachingEngine";
 import { epistemicLabel, escapeHtml, formatMs } from "../lib/format";
 import { GeminiLiveAdapter, type LiveSessionStatus } from "../lib/geminiLiveAdapter";
-import { checkOwnerSession, lockOwnerSession, unlockOwnerSession } from "../lib/ownerAuth";
 import { extractPackageSlug } from "../lib/routing";
 import { packageTitleText, resolveText } from "../lib/text";
 import type { AppPackageView, ValidatedObservationResult } from "../types/contract";
 
-const PREFERRED_PRACTICE_SLUGS = ["origami-p3-part1-full", "origami-p1-multivideo"];
+const PREFERRED_PRACTICE_SLUGS = ["origami-p3-part1-full", "enxertia-p1-full-segmented-v2", "pottery-p1-seq"];
 
 interface SavedProgress {
   currentIndex: number;
@@ -20,35 +21,29 @@ interface SavedProgress {
   aiConsistent: Record<string, boolean>;
 }
 
-function loadProgress(key: string): SavedProgress {
+function loadLocalProgress(key: string): SavedProgress {
   try {
     const raw = localStorage.getItem(key);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<SavedProgress>;
       return {
         currentIndex: typeof parsed.currentIndex === "number" ? parsed.currentIndex : 0,
-        materialsChecked:
-          parsed.materialsChecked && typeof parsed.materialsChecked === "object"
-            ? parsed.materialsChecked
-            : {},
+        materialsChecked: parsed.materialsChecked && typeof parsed.materialsChecked === "object" ? parsed.materialsChecked : {},
         statuses: parsed.statuses && typeof parsed.statuses === "object" ? parsed.statuses : {},
-        aiConsistent:
-          parsed.aiConsistent && typeof parsed.aiConsistent === "object"
-            ? parsed.aiConsistent
-            : {},
+        aiConsistent: parsed.aiConsistent && typeof parsed.aiConsistent === "object" ? parsed.aiConsistent : {},
       };
     }
   } catch {
-    // Ignore corrupt or blocked localStorage
+    // Ignore storage issues.
   }
   return { currentIndex: 0, materialsChecked: {}, statuses: {}, aiConsistent: {} };
 }
 
-function saveProgress(key: string, data: SavedProgress): void {
+function saveLocalProgress(key: string, data: SavedProgress): void {
   try {
     localStorage.setItem(key, JSON.stringify(data));
   } catch {
-    // Ignore storage quota / privacy mode errors
+    // Ignore quota issues.
   }
 }
 
@@ -67,10 +62,10 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
       <section class="page-header">
         <div class="container">
           <div class="tag-row">
-            <span class="tag tag-independently_verified_fact">Open to everyone · No sign-in required</span>
+            <span class="tag tag-independently_verified_fact">Video-Guided Practice: Open to everyone</span>
           </div>
           <h1 id="learn-title">Loading practice session…</h1>
-          <p id="learn-desc" class="lead">Follow along with synced video clips step by step. Interactive Gemini Live camera coaching is available below as an optional add-on.</p>
+          <p id="learn-desc" class="lead">Follow along with synced reference clips step by step. Sign in with Google below to unlock interactive Gemini Live coaching and save progress across devices.</p>
         </div>
       </section>
       <div class="container" id="learn-shell">
@@ -85,14 +80,17 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
   const descEl = root.querySelector<HTMLElement>("#learn-desc")!;
   const shellEl = root.querySelector<HTMLElement>("#learn-shell")!;
 
-  const fetched = await fetchPackageView(requestedSlug);
+  const [fetched, initialAuth] = await Promise.all([
+    fetchPackageView(requestedSlug),
+    fetchAuthState(),
+  ]);
   if (fetched.status !== "ok") {
     titleEl.textContent = "Practice package unavailable";
     descEl.textContent = `Could not load "${requestedSlug}" right now.`;
     shellEl.innerHTML = `
       <div class="section-tight">
         <div class="notice notice-danger" role="alert">
-          <p>Return to the library to select an available practice package.</p>
+          <p>Return to the library to choose a public package or sign in to access your private packages.</p>
         </div>
         <a class="btn btn-primary" href="/library/">Open Library</a>
       </div>
@@ -101,11 +99,51 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
   }
 
   const view: AppPackageView = fetched.view;
+  const auth = initialAuth;
   const storageKey = `knowrelay_practice_v1_${view.package_id}`;
   const actions = view.procedure_outline;
-  const progress = loadProgress(storageKey);
+  const readiness = assessCoachingReadiness(view);
+  let progress = loadLocalProgress(storageKey);
+
+  // Hydrate server-synced progress for signed-in users
+  if (auth.authenticated) {
+    try {
+      const pRes = await fetch(`/api/progress/${encodeURIComponent(view.package_id)}`, {
+        credentials: "same-origin",
+      });
+      if (pRes.ok) {
+        const pData = (await pRes.json()) as { progress?: Partial<SavedProgress> | null };
+        if (pData.progress && typeof pData.progress === "object") {
+          progress = {
+            currentIndex:
+              typeof pData.progress.currentIndex === "number" ? pData.progress.currentIndex : progress.currentIndex,
+            materialsChecked: pData.progress.materialsChecked || progress.materialsChecked,
+            statuses: pData.progress.statuses || progress.statuses,
+            aiConsistent: pData.progress.aiConsistent || progress.aiConsistent,
+          };
+        }
+      }
+    } catch {
+      // Keep local progress if offline
+    }
+  }
   if (progress.currentIndex < 0 || progress.currentIndex >= actions.length) {
     progress.currentIndex = 0;
+  }
+
+  let syncTimer: number | null = null;
+  function persistProgress(data: SavedProgress): void {
+    saveLocalProgress(storageKey, data);
+    if (!auth.authenticated) return;
+    if (syncTimer !== null) window.clearTimeout(syncTimer);
+    syncTimer = window.setTimeout(() => {
+      void fetch(`/api/progress/${encodeURIComponent(view.package_id)}`, {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "X-KnowRelay-CSRF": "1" },
+        body: JSON.stringify(data),
+      }).catch(() => {});
+    }, 350);
   }
 
   const evidenceById = new Map(view.evidence_explorer.map((e) => [e.evidence_id, e]));
@@ -119,55 +157,48 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
   descEl.textContent =
     "Video-guided practice works immediately with no sign-in or camera. You always confirm each completed step; optional AI coaching is strictly advisory.";
 
-  const isFullPart1 = view.package_id === "origami-p3-part1-full";
-  const isPartialOrigami = view.package_id === "origami-p1-multivideo";
-  const materialItems =
-    isFullPart1 || isPartialOrigami
-      ? [
-          {
-            id: "mat_paper",
-            label: "One clean square or rectangular sheet of solid-color matte paper (avoid glossy magazine prints for clearer fold visibility)",
-          },
-          { id: "mat_surface", label: "Flat, evenly lit tabletop with contrasting background" },
-          { id: "mat_tool", label: "Optional: fingernail or bone folder for crisp creases" },
-        ]
-      : [
-          {
-            id: "mat_review",
-            label: "Review source video credits and safety notes before attempting any physical task",
-          },
-          { id: "mat_workspace", label: "Confirm appropriate tools and safe workspace" },
-        ];
+  const isOrigami = view.package_id.includes("origami");
+  const materialItems = isOrigami
+    ? [
+        { id: "mat_paper", label: "One clean square or rectangular sheet of solid-color matte paper (avoid glossy magazine prints for clearer fold visibility)" },
+        { id: "mat_surface", label: "Flat, evenly lit tabletop with contrasting background" },
+        { id: "mat_tool", label: "Optional: fingernail or bone folder for crisp creases" },
+      ]
+    : [
+        { id: "mat_review", label: "Review source video credits, tools, and safety notes in the Evidence Studio before practicing" },
+        { id: "mat_workspace", label: "Prepare a well-lit workspace with clear camera line of sight to hands and working edges" },
+      ];
 
   const liveTranscript: Array<{ speaker: "coach" | "learner" | "system"; text: string }> = [];
   let pendingCoachDraft = "";
   let latestObservation: ValidatedObservationResult | null = null;
   let liveStatus: LiveSessionStatus = "idle";
-  let liveStatusMessage = "Live coaching is off. Video-guided practice works fully without a camera or access code.";
+  let liveStatusMessage = auth.authenticated
+    ? "Live coaching is off. Click Start Live Coaching (5 min session) when your workspace is ready."
+    : "Sign in with Google to use interactive Gemini Live coaching. Video-guided practice above works without signing in.";
   let videoPaused = false;
   let audioMuted = false;
-  let sessionUnlocked = false;
-  let authConfigured = true;
+  let sessionDeadlineMs: number | null = null;
+  let countdownTimer: number | null = null;
+  let currentCreditsUsd = auth.credits?.remaining_usd ?? 0;
+
+  const readinessClass =
+    readiness.level === "ready"
+      ? "notice-success"
+      : readiness.level === "limited"
+        ? "notice-warning"
+        : "notice-danger";
 
   shellEl.innerHTML = `
-    ${
-      isPartialOrigami
-        ? `<div class="notice notice-warning">
-             <p><strong>Partial coverage:</strong> This earlier extraction covers a subset of Part 1. Open <a href="/learn/origami-p3-part1-full/">the full Hexagonal Ring coaching unit</a> for contiguous coverage.</p>
-           </div>`
-        : ""
-    }
-    ${
-      isFullPart1
-        ? `<div class="notice">
-             <p><strong>Hexagonal Ring Practice Unit (preliminary, not expert-verified):</strong> Covers Part 1 (<span class="mono">00:00–11:55</span>). Any uncertainty or overlapping window is documented openly in the <a href="/explore/origami-p3-part1-full/">Evidence Studio</a>.</p>
-           </div>`
-        : ""
-    }
+    <div class="notice ${readinessClass}">
+      <p><strong>Coaching readiness (${escapeHtml(readiness.level)}):</strong> ${escapeHtml(readiness.headline)}${
+        readiness.reasons.length > 0 ? ` — ${escapeHtml(readiness.reasons.join(" "))}` : ""
+      }</p>
+    </div>
 
     <section class="practice-section-header" aria-label="Video-guided practice">
       <h2>Video-Guided Practice Mode</h2>
-      <p class="muted">No account, access code, or camera needed. Work at your own pace with synced reference clips.</p>
+      <p class="muted">${auth.authenticated ? "Your progress syncs automatically to your Google account." : "No sign-in or camera needed. Progress saves locally in this browser."}</p>
     </section>
 
     <div class="practice-layout">
@@ -192,10 +223,10 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
         <div class="pkg-card">
           <h2>Session progress</h2>
           <div id="progress-summary"></div>
-          <progress class="progress-native" id="progress-bar" max="${actions.length}" value="0" aria-label="Session completion progress"></progress>
+          <progress class="progress-native" id="progress-bar" max="${Math.max(1, actions.length)}" value="0" aria-label="Session completion progress"></progress>
           <p class="muted mt-sm"><strong>Authority rule:</strong> <span class="tag tag-independently_verified_fact">Learner Confirmed</span> marks a step complete. <span class="tag tag-observed_action">AI-Observed</span> is advisory only.</p>
 
-          <h3 class="mt-md">Materials checklist</h3>
+          <h3 class="mt-md">Preparation checklist</h3>
           <ul class="checklist" id="materials-list"></ul>
 
           <h3 class="mt-md">Steps</h3>
@@ -204,6 +235,7 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
           <div class="practice-actions">
             <button type="button" class="btn btn-sm" id="reset-progress-btn">Reset session progress</button>
             <a class="btn btn-sm" href="/explore/${encodeURIComponent(view.package_id)}/">Inspect in Studio</a>
+            <a class="btn btn-sm" href="/explore/${encodeURIComponent(view.package_id)}/?tab=tacit">Beyond Transcript</a>
           </div>
         </div>
       </aside>
@@ -212,17 +244,16 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
     <section class="coaching-divider" id="live-coaching" aria-labelledby="live-coaching-heading">
       <div class="coaching-section-intro">
         <div>
-          <p class="eyebrow">Optional Add-On · Interactive AI Feedback</p>
+          <p class="eyebrow">Optional Add-On · Generalized Interactive Coaching</p>
           <h2 id="live-coaching-heading">Interactive Gemini Live Coaching</h2>
           <p class="lead">
-            Add real-time camera and voice feedback alongside the step guide above. Requires a
-            <strong>KnowRelay access code</strong> — this is a site access code for the owner,
-            <strong>not</strong> a Google or Gemini API key. Your browser never receives or stores API keys.
+            Receive real-time observation, mismatch detection, specific corrections grounded in this package,
+            and reassessment after you retry. Sign in with Google to use your AI credits (${formatUsd(auth.pool?.default_user_credit_usd ?? 1)} starter credit per account; 5-minute sessions).
           </p>
         </div>
         <div class="tag-row">
           <span class="tag status-dot-off" id="live-status-badge">Live Coach: Off</span>
-          <span class="tag tag-neutral">No raw recording stored</span>
+          <span class="tag tag-neutral" id="live-timer-badge">No active session</span>
         </div>
       </div>
 
@@ -231,21 +262,21 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
           <span class="setup-step-num">1</span>
           <div>
             <strong>Position your camera</strong>
-            <p class="muted">Angle ~45° down at a flat, contrasting tabletop with solid matte paper and good lighting. Keep both hands and all paper edges in view.</p>
+            <p class="muted">Angle ~45° down at a well-lit, contrasting workspace so hands, tools, and working edges stay visible in frame.</p>
           </div>
         </div>
         <div class="setup-step">
           <span class="setup-step-num">2</span>
           <div>
-            <strong>Unlock &amp; start coaching</strong>
-            <p class="muted">Enter your KnowRelay access code once per browser session, leave camera/mic checked, click <em>Start Live Coaching</em>, and tap <em>Check my fold</em> or speak naturally.</p>
+            <strong>Check &amp; correct</strong>
+            <p class="muted">Click <em>Start Live Coaching</em>, perform the step, then click <em>Check my work</em>. If a mismatch is flagged, adjust and click <em>Re-check after adjustment</em>.</p>
           </div>
         </div>
         <div class="setup-step">
           <span class="setup-step-num">3</span>
           <div>
-            <strong>Confirm &amp; end cleanly</strong>
-            <p class="muted">Click <em>Mark step complete</em> yourself when satisfied. Click <em>Stop session</em> when done to release your camera/mic and close the remote AI session.</p>
+            <strong>Confirm &amp; manage session</strong>
+            <p class="muted">Sessions run up to 5 minutes with automatic cleanup. Start another 5-minute session anytime while credits remain, or click <em>Stop session</em> when done.</p>
           </div>
         </div>
       </div>
@@ -255,9 +286,7 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
           <h3>Learner workspace &amp; camera</h3>
           <p id="live-status-msg" class="muted" role="status" aria-live="polite"></p>
 
-          <div id="access-status-bar" class="access-box">
-            <p class="muted">Checking KnowRelay session access…</p>
-          </div>
+          <div id="access-status-bar" class="access-box"></div>
 
           <div class="live-field">
             <label for="live-model-select">Live model</label>
@@ -279,13 +308,14 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
             <video id="learner-camera-preview" autoplay muted playsinline hidden></video>
             <div id="camera-placeholder" class="camera-placeholder">
               <strong>Camera inactive</strong><br />
-              Click <em>Start Live Coaching</em> only when your paper and tabletop are ready.
+              Raw learner audio and video are never stored. Click <em>Start Live Coaching</em> only when ready.
             </div>
           </div>
 
           <div class="live-controls-row">
-            <button type="button" class="btn btn-primary" id="start-live-btn" disabled>Start Live Coaching</button>
-            <button type="button" class="btn" id="check-fold-btn" disabled>Check my fold</button>
+            <button type="button" class="btn btn-primary" id="start-live-btn" disabled>Start Live Coaching (5 min)</button>
+            <button type="button" class="btn" id="check-fold-btn" disabled>Check my work</button>
+            <button type="button" class="btn" id="recheck-btn" disabled>Re-check after adjustment</button>
             <button type="button" class="btn" id="pause-cam-btn" disabled>Pause camera</button>
             <button type="button" class="btn" id="mute-mic-btn" disabled>Mute mic</button>
             <button type="button" class="btn btn-copper" id="stop-live-btn" disabled>Stop session</button>
@@ -298,10 +328,10 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
             <span class="tag tag-neutral">Structured Coach Feedback</span>
           </div>
           <h3>AI Coach transcript &amp; observations</h3>
-          <p class="muted">The coach only sees bounded context for the current step. It cannot invent steps or mark steps complete for you.</p>
+          <p class="muted">The coach uses bounded context from the current step and evidence. It cannot invent steps or confirm completion for you.</p>
 
           <div id="live-observation-slot">
-            <p class="muted">No structured observation yet. Start a Live session and click <em>Check my fold</em> or ask a question.</p>
+            <p class="muted">No structured observation yet. Start a Live session and click <em>Check my work</em> or ask a question.</p>
           </div>
 
           <div id="live-transcript" class="transcript-log" aria-live="polite" aria-label="Coaching transcript">
@@ -310,7 +340,7 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
 
           <form id="coach-question-form" class="coach-question-form">
             <label for="coach-question-input" class="sr-only">Ask the coach a question</label>
-            <input type="text" id="coach-question-input" placeholder="Ask about this step (e.g., why fold both ways?)…" />
+            <input type="text" id="coach-question-input" placeholder="Ask about this step (e.g., what should I check?)…" />
             <button type="submit" class="btn" id="ask-coach-btn" disabled>Ask coach</button>
             <button type="button" class="btn" id="show-demo-btn">Show source demo</button>
           </form>
@@ -331,6 +361,7 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
 
   const liveCardEl = shellEl.querySelector<HTMLElement>("#live-camera-card")!;
   const liveBadge = shellEl.querySelector<HTMLElement>("#live-status-badge")!;
+  const liveTimerBadge = shellEl.querySelector<HTMLElement>("#live-timer-badge")!;
   const liveStatusMsg = shellEl.querySelector<HTMLElement>("#live-status-msg")!;
   const accessBox = shellEl.querySelector<HTMLElement>("#access-status-bar")!;
   const liveModelSelect = shellEl.querySelector<HTMLSelectElement>("#live-model-select")!;
@@ -342,6 +373,7 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
   const audioOut = shellEl.querySelector<HTMLAudioElement>("#coach-audio-out")!;
   const startLiveBtn = shellEl.querySelector<HTMLButtonElement>("#start-live-btn")!;
   const checkFoldBtn = shellEl.querySelector<HTMLButtonElement>("#check-fold-btn")!;
+  const recheckBtn = shellEl.querySelector<HTMLButtonElement>("#recheck-btn")!;
   const pauseCamBtn = shellEl.querySelector<HTMLButtonElement>("#pause-cam-btn")!;
   const muteMicBtn = shellEl.querySelector<HTMLButtonElement>("#mute-mic-btn")!;
   const stopLiveBtn = shellEl.querySelector<HTMLButtonElement>("#stop-live-btn")!;
@@ -355,70 +387,45 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
   let activeMediaId = "";
   let pendingSeekSec: number | null = null;
 
-  function renderAccessBox(errorText?: string): void {
-    if (!authConfigured) {
-      accessBox.innerHTML = `<p class="muted"><strong>Live coaching unavailable here:</strong> No KnowRelay access code is configured on this server. Video-guided practice remains fully usable.</p>`;
-      return;
-    }
-    if (sessionUnlocked) {
+  function renderAccessBox(): void {
+    if (auth.authenticated && auth.user) {
+      const poolInfo = auth.pool
+        ? ` · ${auth.pool.active_global_live_sessions}/${auth.pool.max_global_concurrent_live} active global slots`
+        : "";
       accessBox.innerHTML = `
         <div class="access-unlocked-row">
           <div>
-            <span class="tag status-dot-live">Access unlocked</span>
-            <span class="muted"> Active for this browser session (works on <strong>Add a Video</strong> too).</span>
+            <span class="tag status-dot-live">Signed in as ${escapeHtml(auth.user.name.split(" ")[0] || auth.user.email)}</span>
+            <span class="muted"> Remaining credits: <strong>${formatUsd(currentCreditsUsd)}</strong>${escapeHtml(poolInfo)}</span>
           </div>
-          <button type="button" class="btn btn-sm" id="lock-access-btn">Lock access</button>
         </div>`;
-      accessBox.querySelector("#lock-access-btn")?.addEventListener("click", async () => {
-        if (adapter.isActive) await adapter.stopSession();
-        await lockOwnerSession();
-        sessionUnlocked = false;
-        renderAccessBox();
-        updateLiveUI();
-      });
       return;
     }
-    accessBox.innerHTML = `
-      <form id="unlock-access-form" class="unlock-inline-form">
-        <div class="live-field">
-          <label for="access-code-input">KnowRelay access code <span class="muted">(not a Gemini API key)</span></label>
-          <div class="unlock-row">
-            <input type="password" id="access-code-input" autocomplete="off" placeholder="Enter your KnowRelay access code" />
-            <button type="submit" class="btn btn-primary btn-sm" id="unlock-access-btn">Unlock</button>
-          </div>
-        </div>
-        <p class="muted access-note">Stored securely as an HttpOnly session cookie — carries across KnowRelay pages until you close your browser or click <em>Lock access</em>.</p>
-        ${errorText ? `<p class="access-error" role="alert">${escapeHtml(errorText)}</p>` : ""}
-      </form>`;
-    accessBox.querySelector<HTMLFormElement>("#unlock-access-form")?.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const input = accessBox.querySelector<HTMLInputElement>("#access-code-input")!;
-      const btn = accessBox.querySelector<HTMLButtonElement>("#unlock-access-btn")!;
-      const code = input.value.trim();
-      if (!code) {
-        renderAccessBox("Enter your KnowRelay access code first.");
-        return;
-      }
-      btn.disabled = true;
-      const res = await unlockOwnerSession(code);
-      input.value = "";
-      if (!res.ok) {
-        renderAccessBox(res.message);
-        return;
-      }
-      sessionUnlocked = true;
-      liveStatus = "idle";
-      liveStatusMessage = "KnowRelay access unlocked. Click Start Live Coaching when ready.";
-      renderAccessBox();
-      updateLiveUI();
-    });
+    if (auth.google_configured) {
+      accessBox.innerHTML = `
+        <div class="access-unlocked-row">
+          <p class="muted"><strong>Sign in required for Live AI Coaching:</strong> Free starter credits (${formatUsd(auth.pool?.default_user_credit_usd ?? 1)}) included per Google account.</p>
+          <a class="auth-google-btn auth-google-btn-light" href="${escapeHtml(signInWithGoogleUrl(`${window.location.pathname}#live-coaching`))}">${GOOGLE_G_SVG}<span>Sign in with Google</span></a>
+        </div>`;
+      return;
+    }
+    accessBox.innerHTML = `<p class="muted"><strong>Google Sign-In setup pending:</strong> Video-guided practice above is open to everyone right now. Interactive Live coaching will unlock once Google OAuth credentials are configured.</p>`;
+  }
+
+  function updateCountdown(): void {
+    if (!sessionDeadlineMs) {
+      liveTimerBadge.textContent = "No active session";
+      return;
+    }
+    const remS = Math.max(0, Math.round((sessionDeadlineMs - Date.now()) / 1000));
+    const mm = String(Math.floor(remS / 60)).padStart(2, "0");
+    const ss = String(remS % 60).padStart(2, "0");
+    liveTimerBadge.textContent = `Time left: ${mm}:${ss}`;
   }
 
   function renderTranscript(): void {
     const items = [...liveTranscript];
-    if (pendingCoachDraft.trim()) {
-      items.push({ speaker: "coach", text: pendingCoachDraft });
-    }
+    if (pendingCoachDraft.trim()) items.push({ speaker: "coach", text: pendingCoachDraft });
     if (items.length === 0) {
       transcriptEl.innerHTML = `<p class="muted">Transcript will appear here during an active Live session.</p>`;
       return;
@@ -436,7 +443,7 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
 
   function renderObservation(): void {
     if (!latestObservation) {
-      obsSlot.innerHTML = `<p class="muted">No structured observation yet. Start a Live session and click <em>Check my fold</em> or ask a question.</p>`;
+      obsSlot.innerHTML = `<p class="muted">No structured observation yet. Start a Live session and click <em>Check my work</em> or ask a question.</p>`;
       return;
     }
     const r = latestObservation;
@@ -450,9 +457,7 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
     const evButtons = r.valid_evidence_ids
       .map((id) => {
         const ev = evidenceById.get(id);
-        return ev
-          ? `<button type="button" class="seek-btn" data-obs-seek="${escapeHtml(ev.evidence_id)}">Seek ${escapeHtml(ev.timestamp_label)}</button>`
-          : "";
+        return ev ? `<button type="button" class="seek-btn" data-obs-seek="${escapeHtml(ev.evidence_id)}">Seek ${escapeHtml(ev.timestamp_label)}</button>` : "";
       })
       .join("");
     const rejections =
@@ -503,8 +508,10 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
     camPreview.hidden = !isActive || !optInCam.checked;
     camPlaceholder.hidden = isActive && optInCam.checked;
 
-    startLiveBtn.disabled = !sessionUnlocked || isActive || isBusy;
+    startLiveBtn.disabled = !auth.authenticated || isActive || isBusy || readiness.level === "insufficient";
+    startLiveBtn.textContent = liveStatus === "ended" ? "Start new 5-min session" : "Start Live Coaching (5 min)";
     checkFoldBtn.disabled = !isActive;
+    recheckBtn.disabled = !isActive;
     pauseCamBtn.disabled = !isActive || !optInCam.checked;
     muteMicBtn.disabled = !isActive || !optInMic.checked;
     stopLiveBtn.disabled = !isActive && !isBusy;
@@ -517,16 +524,35 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
     onStatus(status, message) {
       liveStatus = status;
       liveStatusMessage = message || liveStatusMessage;
-      if (status === "ended" || status === "error") {
+      if (status === "active") {
+        const durS = auth.pool?.live_session_duration_s ?? 300;
+        sessionDeadlineMs = Date.now() + durS * 1000;
+        if (countdownTimer !== null) window.clearInterval(countdownTimer);
+        countdownTimer = window.setInterval(updateCountdown, 1000);
+        updateCountdown();
+      } else if (status === "ended" || status === "error") {
         videoPaused = false;
         audioMuted = false;
+        sessionDeadlineMs = null;
+        if (countdownTimer !== null) {
+          window.clearInterval(countdownTimer);
+          countdownTimer = null;
+        }
+        updateCountdown();
+        if (auth.authenticated) {
+          void fetchAuthState().then((fresh) => {
+            if (fresh.credits) {
+              currentCreditsUsd = fresh.credits.remaining_usd;
+              renderAccessBox();
+            }
+          });
+        }
       }
       updateLiveUI();
     },
     onTranscript(entry) {
-      if (entry.speaker === "coach" && !entry.final) {
-        pendingCoachDraft = entry.text;
-      } else {
+      if (entry.speaker === "coach" && !entry.final) pendingCoachDraft = entry.text;
+      else {
         pendingCoachDraft = "";
         liveTranscript.push({ speaker: entry.speaker, text: entry.text });
       }
@@ -536,7 +562,7 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
       latestObservation = result;
       if (result.advisory_ai_consistent) {
         progress.aiConsistent[result.observation.current_action_id] = true;
-        saveProgress(storageKey, progress);
+        persistProgress(progress);
         draw();
       }
       renderObservation();
@@ -563,15 +589,10 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
       const cur = cameraSelect.value;
       cameraSelect.innerHTML =
         `<option value="">Default camera</option>` +
-        cams
-          .map(
-            (c, i) =>
-              `<option value="${escapeHtml(c.deviceId)}">${escapeHtml(c.label || `Camera ${i + 1}`)}</option>`,
-          )
-          .join("");
+        cams.map((c, i) => `<option value="${escapeHtml(c.deviceId)}">${escapeHtml(c.label || `Camera ${i + 1}`)}</option>`).join("");
       if (cur) cameraSelect.value = cur;
     } catch {
-      // Ignore enumerate failure prior to permission
+      // Ignore enumerate failure.
     }
   }
 
@@ -608,7 +629,7 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
         videoEl.currentTime = pendingSeekSec;
         pendingSeekSec = null;
       } catch {
-        // Wait for loadedmetadata
+        // Wait for loadedmetadata.
       }
     }
     const tsLabel = typeof startMs === "number" ? formatMs(startMs) : "00:00";
@@ -630,7 +651,7 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
     materialsList.querySelectorAll<HTMLInputElement>("input[data-mat]").forEach((cb) => {
       cb.addEventListener("change", () => {
         progress.materialsChecked[cb.dataset.mat || ""] = cb.checked;
-        saveProgress(storageKey, progress);
+        persistProgress(progress);
       });
     });
   }
@@ -652,7 +673,6 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
       .map((id) => actionById.get(id))
       .filter((x): x is NonNullable<typeof x> => Boolean(x));
     const firstEv = act.evidence_ids.map((id) => evidenceById.get(id)).find((e) => Boolean(e));
-
     const ctx = buildBoundedStepContext(
       view,
       act.action_id,
@@ -663,18 +683,8 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
       <div class="tag-row">
         <span class="tag tag-neutral">Step ${progress.currentIndex + 1} of ${actions.length}</span>
         <span class="tag tag-${escapeHtml(act.epistemic_status)}">${escapeHtml(epistemicLabel(act.epistemic_status))}</span>
-        <span class="tag ${
-          status === "completed"
-            ? "tag-independently_verified_fact"
-            : status === "needs_retry"
-              ? "tag-warning"
-              : "tag-neutral"
-        }">${
-          status === "completed"
-            ? "Learner Confirmed"
-            : status === "needs_retry"
-              ? "Retry Marked"
-              : "In Progress"
+        <span class="tag ${status === "completed" ? "tag-independently_verified_fact" : status === "needs_retry" ? "tag-warning" : "tag-neutral"}">${
+          status === "completed" ? "Learner Confirmed" : status === "needs_retry" ? "Retry Marked" : "In Progress"
         }</span>
         ${aiOk ? `<span class="tag tag-observed_action">AI-Observed Consistent (Advisory)</span>` : ""}
       </div>
@@ -682,34 +692,17 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
       <p>${escapeHtml(resolveText(act.instruction, "en"))}</p>
       ${
         ctx.missing_prerequisites.length > 0
-          ? `<div class="notice notice-warning mt-sm">
-               <p><strong>Prerequisite not yet confirmed:</strong> ${escapeHtml(
-                 ctx.missing_prerequisites
-                   .map((id) => (actionById.get(id) ? resolveText(actionById.get(id)!.action_title, "en") : id))
-                   .join(", "),
-               )}</p>
-             </div>`
+          ? `<div class="notice notice-warning mt-sm"><p><strong>Prerequisite not yet confirmed:</strong> ${escapeHtml(ctx.missing_prerequisites.map((id) => (actionById.get(id) ? resolveText(actionById.get(id)!.action_title, "en") : id)).join(", "))}</p></div>`
           : ""
       }
       ${
         cues.length > 0
-          ? `<div class="lang-pane">
-               <div class="lang-pane-label">Expected intermediate paper state / self-check cues</div>
-               <ul class="checklist">${cues.map((c) => `<li>${escapeHtml(c)}</li>`).join("")}</ul>
-             </div>`
+          ? `<div class="lang-pane"><div class="lang-pane-label">Expected observable state / self-check cues</div><ul class="checklist">${cues.map((c) => `<li>${escapeHtml(c)}</li>`).join("")}</ul></div>`
           : ""
       }
       ${
         status === "needs_retry"
-          ? `<div class="notice notice-warning mt-sm">
-               <p><strong>Recovery guidance:</strong> Rewatch the reference interval below and check the expected state before trying again.${
-                 recoveryTargets.length > 0
-                   ? ` Evidence supports returning to: <strong>${escapeHtml(
-                       recoveryTargets.map((r) => resolveText(r.action_title, "en")).join(", "),
-                     )}</strong>.`
-                   : " No specific prior step rollback was recorded in this extraction."
-               }</p>
-             </div>`
+          ? `<div class="notice notice-warning mt-sm"><p><strong>Recovery guidance:</strong> Rewatch the reference clip below, adjust, then try again.${recoveryTargets.length > 0 ? ` Evidence supports returning to: <strong>${escapeHtml(recoveryTargets.map((r) => resolveText(r.action_title, "en")).join(", "))}</strong>.` : ""}</p></div>`
           : ""
       }
       <div class="practice-actions">
@@ -718,38 +711,32 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
         <button type="button" class="btn" id="retry-step-btn">Needs retry</button>
         <button type="button" class="btn" id="next-step-btn"${progress.currentIndex >= actions.length - 1 ? " disabled" : ""}>Next step</button>
       </div>
-      ${
-        firstEv
-          ? `<div class="evidence-actions">
-               <button type="button" class="seek-btn" id="seek-step-clip">Replay clip (${escapeHtml(firstEv.timestamp_label)})</button>
-             </div>`
-          : ""
-      }
+      ${firstEv ? `<div class="evidence-actions"><button type="button" class="seek-btn" id="seek-step-clip">Replay clip (${escapeHtml(firstEv.timestamp_label)})</button></div>` : ""}
     `;
 
     stepCardEl.querySelector("#prev-step-btn")?.addEventListener("click", () => {
       if (progress.currentIndex > 0) {
         progress.currentIndex -= 1;
-        saveProgress(storageKey, progress);
+        persistProgress(progress);
         draw();
       }
     });
     stepCardEl.querySelector("#next-step-btn")?.addEventListener("click", () => {
       if (progress.currentIndex < actions.length - 1) {
         progress.currentIndex += 1;
-        saveProgress(storageKey, progress);
+        persistProgress(progress);
         draw();
       }
     });
     stepCardEl.querySelector("#complete-step-btn")?.addEventListener("click", () => {
       progress.statuses[act.action_id] = "completed";
       if (progress.currentIndex < actions.length - 1) progress.currentIndex += 1;
-      saveProgress(storageKey, progress);
+      persistProgress(progress);
       draw();
     });
     stepCardEl.querySelector("#retry-step-btn")?.addEventListener("click", () => {
       progress.statuses[act.action_id] = "needs_retry";
-      saveProgress(storageKey, progress);
+      persistProgress(progress);
       draw();
     });
     stepCardEl.querySelector("#seek-step-clip")?.addEventListener("click", () => {
@@ -760,37 +747,23 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
       .map((a, idx) => {
         const st = progress.statuses[a.action_id] || "pending";
         const badge = st === "completed" ? "Done" : st === "needs_retry" ? "Retry" : `${idx + 1}`;
-        return `
-          <li>
-            <button type="button" class="step-nav-btn${idx === progress.currentIndex ? " is-current" : ""}${st === "completed" ? " is-done" : ""}" data-jump-idx="${idx}">
-              <span>${escapeHtml(resolveText(a.action_title, "en"))}</span>
-              <span class="tag tag-neutral">${badge}</span>
-            </button>
-          </li>`;
+        return `<li><button type="button" class="step-nav-btn${idx === progress.currentIndex ? " is-current" : ""}${st === "completed" ? " is-done" : ""}" data-jump-idx="${idx}"><span>${escapeHtml(resolveText(a.action_title, "en"))}</span><span class="tag tag-neutral">${badge}</span></button></li>`;
       })
       .join("");
     stepNavList.querySelectorAll<HTMLButtonElement>("button[data-jump-idx]").forEach((btn) => {
       btn.addEventListener("click", () => {
         progress.currentIndex = Number(btn.dataset.jumpIdx || "0");
-        saveProgress(storageKey, progress);
+        persistProgress(progress);
         draw();
       });
     });
 
-    if (firstEv) {
-      syncMedia(firstEv.media_id, firstEv.start_ms);
-    } else {
-      syncMedia(act.first_media_id, act.first_timestamp_ms);
-    }
+    if (firstEv) syncMedia(firstEv.media_id, firstEv.start_ms);
+    else syncMedia(act.first_media_id, act.first_timestamp_ms);
   }
 
   startLiveBtn.addEventListener("click", async () => {
-    if (!sessionUnlocked) {
-      liveStatus = "error";
-      liveStatusMessage = "Unlock KnowRelay with your access code above to start Live coaching.";
-      updateLiveUI();
-      return;
-    }
+    if (!auth.authenticated) return;
     const model =
       liveModelSelect.value === "gemini-live-duplex-1"
         ? "gemini-live-duplex-1"
@@ -803,7 +776,7 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
       cameraDeviceId: cameraSelect.value || undefined,
       videoPreviewEl: camPreview,
       audioOutputEl: audioOut,
-      maxDurationSeconds: 180,
+      maxDurationSeconds: auth.pool?.live_session_duration_s ?? 300,
     });
     void refreshCameras();
   });
@@ -812,7 +785,16 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
     const act = actions[progress.currentIndex];
     if (!act) return;
     await adapter.sendLearnerTurn(
-      `Check my current workspace for action ${act.action_id} (${resolveText(act.action_title, "en")}). Call report_observation honestly and tell me what to adjust or confirm.`,
+      `Check my current workspace for action ${act.action_id} (${resolveText(act.action_title, "en")}). Identify what is visible, compare against the source demonstration cues, call report_observation honestly, and give one specific correction if needed.`,
+      optInCam.checked && !videoPaused,
+    );
+  });
+
+  recheckBtn.addEventListener("click", async () => {
+    const act = actions[progress.currentIndex];
+    if (!act) return;
+    await adapter.sendLearnerTurn(
+      `I attempted the adjustment for action ${act.action_id} (${resolveText(act.action_title, "en")}). Please reassess my updated workspace, call report_observation, and tell me if it matches or needs another tweak.`,
       optInCam.checked && !videoPaused,
     );
   });
@@ -853,23 +835,16 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
     progress.materialsChecked = {};
     progress.statuses = {};
     progress.aiConsistent = {};
-    saveProgress(storageKey, progress);
+    persistProgress(progress);
     renderMaterials();
     draw();
   });
 
+  renderAccessBox();
   renderMaterials();
   renderObservation();
   renderTranscript();
+  updateCountdown();
   updateLiveUI();
   draw();
-
-  const auth = await checkOwnerSession();
-  authConfigured = auth.configured;
-  sessionUnlocked = auth.authenticated;
-  if (sessionUnlocked) {
-    liveStatusMessage = "KnowRelay access unlocked for this browser session. Click Start Live Coaching when ready.";
-  }
-  renderAccessBox();
-  updateLiveUI();
 }

@@ -18,11 +18,14 @@
       "bucket_name": "knowrelay-media"
     }
   ],
+  "triggers": {
+    "crons": ["* * * * *"]
+  },
   "vars": {
     "PREVIEW_MODE": "false",
     "APP_COMMIT_SHA": "unreleased",
     "INFERENCE_ENABLED": "true",
-    "KNOWRELAY_LIVE_MAX_SPEND_USD": "2.00",
-    "KNOWRELAY_INGEST_MAX_SPEND_USD": "2.00"
+    "KNOWRELAY_LIVE_MAX_SPEND_USD": "20.00",
+    "KNOWRELAY_INGEST_MAX_SPEND_USD": "20.00"
   }
 }

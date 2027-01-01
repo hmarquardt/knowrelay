@@ -224,6 +224,88 @@ export function validateLiveObservation(
   };
 }
 
+export interface CoachingReadiness {
+  level: "ready" | "limited" | "insufficient";
+  headline: string;
+  reasons: string[];
+  actionCount: number;
+  actionsWithEvidence: number;
+  actionsWithCues: number;
+  recoveryEdges: number;
+}
+
+/**
+ * Assess honestly whether a package contains enough observable state, evidence links,
+ * and step structure for responsible interactive coaching (works for ANY domain).
+ */
+export function assessCoachingReadiness(view: AppPackageView): CoachingReadiness {
+  const actions = view.procedure_outline || [];
+  const evSet = new Set((view.evidence_explorer || []).map((e) => e.evidence_id));
+  const chkByAction = new Map(
+    (view.initial_coaching_state?.checkpoints || []).map((c) => [c.action_id, c]),
+  );
+  const actionsWithEvidence = actions.filter((a) =>
+    (a.evidence_ids || []).some((eid) => evSet.has(eid)),
+  ).length;
+  const actionsWithCues = actions.filter(
+    (a) => (chkByAction.get(a.action_id)?.completion_cues || []).length > 0,
+  ).length;
+  const recoveryEdges = actions.reduce(
+    (sum, a) => sum + (a.recovery_target_action_ids || []).length,
+    0,
+  );
+  const reasons: string[] = [];
+  if (actions.length === 0) {
+    return {
+      level: "insufficient",
+      headline: "No extracted procedural steps available for coaching.",
+      reasons: ["This package contains zero structured procedural actions."],
+      actionCount: 0,
+      actionsWithEvidence: 0,
+      actionsWithCues: 0,
+      recoveryEdges: 0,
+    };
+  }
+  const evRatio = actionsWithEvidence / actions.length;
+  if (evRatio < 0.5) {
+    reasons.push(
+      `Only ${actionsWithEvidence} of ${actions.length} steps link to video evidence; AI observations will stay cautious.`,
+    );
+  }
+  if (actionsWithCues === 0) {
+    reasons.push(
+      "No explicit observable completion cues were extracted; the coach will compare your work against visual evidence descriptions instead.",
+    );
+  }
+  if ((view.uncertainties || []).length > 0) {
+    reasons.push(
+      `${view.uncertainties.length} open uncertainty note(s) remain unresolved and will be flagged rather than guessed.`,
+    );
+  }
+  if (recoveryEdges === 0) {
+    reasons.push(
+      "No explicit rollback/recovery transitions were extracted; recovery advice will reference the current demonstration clip.",
+    );
+  }
+  const level: CoachingReadiness["level"] =
+    evRatio < 0.35 ? "insufficient" : actionsWithCues > 0 && evRatio >= 0.75 ? "ready" : "limited";
+  const headline =
+    level === "ready"
+      ? "Grounded for interactive coaching (advisory only)"
+      : level === "limited"
+        ? "Supported with limited completion cues — video-guided practice recommended alongside AI feedback"
+        : "Limited evidence coverage — best suited for video-guided practice rather than live visual checking";
+  return {
+    level,
+    headline,
+    reasons,
+    actionCount: actions.length,
+    actionsWithEvidence,
+    actionsWithCues,
+    recoveryEdges,
+  };
+}
+
 export function buildCoachSystemInstruction(ctx: StepCoachingContext): string {
   const cues =
     ctx.expected_completion_cues.length > 0
@@ -255,10 +337,15 @@ export function buildCoachSystemInstruction(ctx: StepCoachingContext): string {
       : "- None recorded for this step.";
 
   return [
-    "You are KnowRelay's hands-on apprenticeship coach helping a novice follow a preserved human demonstration.",
+    "You are KnowRelay's generalized hands-on apprenticeship coach helping a learner perform ANY preserved human demonstration.",
     "You are NOT the original demonstrator. Never impersonate the creator, clone their voice, or invent quotations.",
-    "Speak concisely, warmly, and practically (1-3 sentences per turn). Never pretend to see a crease, angle, or paper edge that is obscured or out of frame.",
-    "Always report structured observations using the report_observation tool whenever you evaluate the learner's workspace or suggest next/recovery actions.",
+    "Follow this coaching loop honestly on every visual check:",
+    "1. Identify the learner's current action and observable physical state.",
+    "2. Compare what is visibly shown against the source demonstration cues and evidence.",
+    "3. If you see a deviation, name it gently and give one specific, understandable correction grounded in this package.",
+    "4. On follow-up checks after an adjustment, reassess the updated state clearly before suggesting advancement.",
+    "5. If the camera view is occluded, blurry, poorly lit, or out of frame, emit `insufficient_visibility` and ask for a better angle rather than guessing.",
+    "Speak concisely, warmly, and practically (1-3 sentences per turn). Always call `report_observation` when evaluating the learner's workspace.",
     "Never invent new action IDs or evidence IDs. Only the learner may confirm step completion.",
     "",
     `PROCEDURE: ${ctx.package_title} (${ctx.package_id})`,

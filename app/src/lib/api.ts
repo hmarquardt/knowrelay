@@ -3,22 +3,33 @@ import type { AppPackageView, LibraryIndexEntry } from "../types/contract";
 
 export interface LibraryResult {
   packages: LibraryIndexEntry[];
+  myPackages: LibraryIndexEntry[];
   mode: "local_api" | "static_synthetic_fallback";
 }
 
 export async function fetchLibraryIndex(): Promise<LibraryResult> {
   try {
-    const res = await fetch("/api/packages", { headers: { Accept: "application/json" } });
+    const res = await fetch("/api/packages", {
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+    });
     if (res.ok) {
-      const data = (await res.json()) as { packages?: LibraryIndexEntry[] };
-      if (Array.isArray(data.packages) && data.packages.length > 0) {
-        return { packages: data.packages, mode: "local_api" };
+      const data = (await res.json()) as {
+        packages?: LibraryIndexEntry[];
+        my_packages?: LibraryIndexEntry[];
+      };
+      if (Array.isArray(data.packages)) {
+        return {
+          packages: data.packages,
+          myPackages: Array.isArray(data.my_packages) ? data.my_packages : [],
+          mode: "local_api",
+        };
       }
     }
   } catch {
     // Fall through to synthetic catalog in offline static builds.
   }
-  return { packages: SYNTHETIC_INDEX, mode: "static_synthetic_fallback" };
+  return { packages: SYNTHETIC_INDEX, myPackages: [], mode: "static_synthetic_fallback" };
 }
 
 export type PackageFetchResult =
@@ -35,6 +46,7 @@ export async function fetchPackageView(packageId: string): Promise<PackageFetchR
   }
   try {
     const res = await fetch(`/api/packages/${encodeURIComponent(packageId)}`, {
+      credentials: "same-origin",
       headers: { Accept: "application/json" },
     });
     if (res.status === 400) {

@@ -1,18 +1,63 @@
 /**
  * KnowRelay Cloudflare Worker API & Static Asset Wrapper (Production).
  *
- * Security invariants:
- * - Enforces HTTP -> HTTPS canonical 301 redirect.
- * - Strict security headers attached to every dynamic AND static asset response.
- * - Permissions-Policy camera/mic and Gemini Live connect-src scoped ONLY to /learn/* routes.
- * - /create/* keeps camera/mic locked and adds blob: to media-src for local file inspection.
- * - Published knowledge packages & WebM/MP4 media stream from private R2 (`knowrelay-media`).
- * - Zero long-lived Gemini credentials exposed to the browser; owner access uses either
- *   an HMAC-SHA256 signed HttpOnly SameSite=Strict browser-session cookie (/api/auth/session)
- *   or Authorization: Bearer token, plus same-origin Origin & X-KnowRelay-CSRF: 1 on mutations.
- * - Durable ingestion spend ceiling tracked in R2 `ledgers/ingest-ledger.json` (fail-closed).
+ * Capabilities:
+ * - Google OpenID Connect (Authorization Code + PKCE S256 + state + nonce + RS256 JWKS)
+ *   requesting strictly `openid email profile`. Users are keyed by stable Google `sub`.
+ * - Dedicated Cloudflare D1 (`knowrelay-db`) for atomic micro-USD budget reservations
+ *   ($1.00/user default, $20.00 global pool), configurable concurrency limits (10 global /
+ *   1 per account), 5-min Live session cleanup via Cron trigger, private/public user
+ *   package libraries, and server-synced learning progress.
+ * - Private user uploads stored under `user-media/{owner_sub}/` and strictly isolated
+ *   (other users and anonymous visitors receive 404).
+ * - Preserves public read-only access to the 4 core demonstrations and published uploads,
+ *   full HTTP 206 byte-range video streaming, and route-scoped CSP / Permissions-Policy.
+ * - Owner maintenance endpoints (/api/admin/*) guarded strictly by KNOWRELAY_OWNER_TOKEN
+ *   Bearer or an `is_owner = 1` Google account (never exposed to ordinary visitors).
  */
 
+import {
+  buildGoogleAuthUrl,
+  buildUserCookieHeader,
+  mintUserSessionCookieValue,
+  randomUrlToken,
+  sanitizeReturnTo,
+  sha256Base64Url,
+  timingSafeEqual,
+  verifyGoogleIdToken,
+  verifyUserSessionCookie,
+} from "./auth.ts";
+import {
+  adminAdjustUserCredit,
+  adminUpdatePool,
+  attachInteractionToReservation,
+  consumeOAuthState,
+  createOAuthState,
+  deleteUserPackage,
+  ensurePoolRow,
+  ensureSystemOwnerUser,
+  ensureUserFromGoogle,
+  estimateLiveMicros,
+  formatUserCredits,
+  getAdminSummary,
+  getGlobalPoolSummary,
+  getReservation,
+  getUserBySub,
+  getUserPackage,
+  getUserPackageByMediaId,
+  getUserProgress,
+  insertUserPackage,
+  listOwnerUserPackages,
+  listPublicUserPackages,
+  reapExpiredLiveSessions,
+  reserveBudgetAtomic,
+  settleReservationAtomic,
+  updateUserPackageVisibility,
+  upsertUserProgress,
+  usdToMicros,
+  type D1DatabaseLike,
+  type UserRow,
+} from "./db.ts";
 import {
   buildExtractionPrompt,
   buildExtraTranslationPrompt,
@@ -60,11 +105,16 @@ export interface R2BucketLike {
 export interface Env {
   ASSETS: { fetch(request: Request): Promise<Response> };
   MEDIA_BUCKET?: R2BucketLike;
+  DB?: D1DatabaseLike;
   PREVIEW_MODE?: string;
   APP_COMMIT_SHA?: string;
   INFERENCE_ENABLED?: string;
   GEMINI_API_KEY?: string;
   KNOWRELAY_OWNER_TOKEN?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  SESSION_SIGNING_SECRET?: string;
+  KNOWRELAY_OWNER_EMAIL?: string;
   KNOWRELAY_LIVE_MAX_SPEND_USD?: string;
   KNOWRELAY_INGEST_MAX_SPEND_USD?: string;
   KNOWLEDGE_PACKAGES_JSON?: string;
@@ -74,11 +124,8 @@ export interface Env {
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{2,80}$/;
 const JOB_ID_RE = /^job_[a-f0-9]{16}$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
-const OWNER_COOKIE_NAME = "knowrelay_owner_session";
-const OWNER_SESSION_TTL_MS = 8 * 3600 * 1000;
 const MAX_UPLOAD_BYTES = 52_428_800; // 50 MiB
 const MAX_VIDEO_DURATION_S = 300; // 5 min
-const INGEST_LEDGER_KEY = "ledgers/ingest-ledger.json";
 const PACKAGES_INDEX_KEY = "packages/index.json";
 
 const PROTECTED_CORE_PACKAGES = new Set([
@@ -89,13 +136,6 @@ const PROTECTED_CORE_PACKAGES = new Set([
 ]);
 
 const LIVE_MODEL_ALLOWLIST = new Set(["gemini-live-1", "gemini-live-duplex-1"]);
-const LIVE_USD_PER_MIN: Record<string, number> = {
-  "gemini-live-1": 0.045,
-  "gemini-live-duplex-1": 0.12,
-};
-const MAX_SESSION_DURATION_S = 300;
-const MAX_SESSIONS_PER_HOUR = 6;
-const MAX_CONCURRENT_SESSIONS = 1;
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
 const GEMINI_UPLOAD_BASE = "https://generativelanguage.googleapis.com/upload/v1beta";
 
@@ -103,7 +143,7 @@ const DEFAULT_CSP = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self'",
-  "img-src 'self' data:",
+  "img-src 'self' data: https://lh3.googleusercontent.com",
   "media-src 'self' https://upload.wikimedia.org",
   "font-src 'self'",
   "connect-src 'self' https://analytics.aismallbizguru.com",
@@ -117,7 +157,7 @@ const CREATE_CSP = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self'",
-  "img-src 'self' data:",
+  "img-src 'self' data: https://lh3.googleusercontent.com",
   "media-src 'self' https://upload.wikimedia.org blob:",
   "font-src 'self'",
   "connect-src 'self' https://analytics.aismallbizguru.com",
@@ -131,7 +171,7 @@ const LEARN_CSP = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self'",
-  "img-src 'self' data:",
+  "img-src 'self' data: https://lh3.googleusercontent.com",
   "media-src 'self' https://upload.wikimedia.org blob:",
   "font-src 'self'",
   "connect-src 'self' https://analytics.aismallbizguru.com https://generativelanguage.googleapis.com wss://generativelanguage.googleapis.com",
@@ -141,34 +181,9 @@ const LEARN_CSP = [
   "frame-ancestors 'none'",
 ].join("; ");
 
-interface ActiveLiveSession {
-  sessionId: string;
-  interactionId: string;
-  model: string;
-  createdAtMs: number;
-  maxDurationMs: number;
-  reservedCostUsd: number;
-}
-
-interface IngestLedgerEntry {
-  run_id: string;
-  timestamp_utc: string;
-  model_id: string;
-  input_tokens: number;
-  output_tokens: number;
-  thinking_tokens: number;
-  cost_usd: number;
-  note: string;
-}
-
-interface IngestLedger {
-  cumulative_spend_usd: number;
-  request_count: number;
-  entries: IngestLedgerEntry[];
-}
-
 interface CreateJobRecord {
   job_id: string;
+  owner_sub: string;
   package_id: string;
   media_id: string;
   status:
@@ -214,130 +229,21 @@ interface CreateJobRecord {
   error_message?: string | null;
 }
 
-const activeSessions = new Map<string, ActiveLiveSession>();
-const sessionTimestampsMs: number[] = [];
-let isolateSpendUsd = 0;
-
 export function __resetLiveBrokerStateForTests(): void {
-  activeSessions.clear();
-  sessionTimestampsMs.length = 0;
-  isolateSpendUsd = 0;
+  // Legacy test hook preserved; state now lives durably in D1.
 }
 
-function timingSafeEqual(a: string, b: string): boolean {
-  const enc = new TextEncoder();
-  const ab = enc.encode(a);
-  const bb = enc.encode(b);
-  if (ab.length !== bb.length) return false;
-  let diff = 0;
-  for (let i = 0; i < ab.length; i += 1) {
-    diff |= ab[i] ^ bb[i];
-  }
-  return diff === 0;
+function getSigningSecret(env: Env): string {
+  return (env.SESSION_SIGNING_SECRET || env.KNOWRELAY_OWNER_TOKEN || "").trim();
 }
 
-function toBase64Url(bytes: Uint8Array): string {
-  let bin = "";
-  for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
-  return btoa(bin).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/g, "");
-}
-
-function fromBase64Url(str: string): Uint8Array<ArrayBuffer> | null {
-  try {
-    const padLen = (4 - (str.length % 4)) % 4;
-    const b64 = str.replaceAll("-", "+").replaceAll("_", "/") + "=".repeat(padLen);
-    const bin = atob(b64);
-    const buf = new ArrayBuffer(bin.length);
-    const out = new Uint8Array(buf);
-    for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
-    return out;
-  } catch {
-    return null;
-  }
-}
-
-async function deriveSessionKey(ownerToken: string): Promise<CryptoKey> {
-  const enc = new TextEncoder();
-  return crypto.subtle.importKey(
-    "raw",
-    enc.encode(`${ownerToken}:knowrelay-session-v1`),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign", "verify"],
+function isGoogleAuthConfigured(env: Env): boolean {
+  return Boolean(
+    env.GOOGLE_CLIENT_ID?.trim() &&
+      env.GOOGLE_CLIENT_SECRET?.trim() &&
+      env.DB &&
+      getSigningSecret(env).length >= 16,
   );
-}
-
-async function mintOwnerSessionCookieValue(ownerToken: string, nowMs = Date.now()): Promise<{
-  value: string;
-  expiresAtIso: string;
-}> {
-  const exp = nowMs + OWNER_SESSION_TTL_MS;
-  const payloadBytes = new TextEncoder().encode(JSON.stringify({ v: 1, exp }));
-  const payloadB64 = toBase64Url(payloadBytes);
-  const key = await deriveSessionKey(ownerToken);
-  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payloadB64));
-  return {
-    value: `${payloadB64}.${toBase64Url(new Uint8Array(sig))}`,
-    expiresAtIso: new Date(exp).toISOString(),
-  };
-}
-
-function readCookie(request: Request, name: string): string | null {
-  const raw = request.headers.get("Cookie") || "";
-  if (!raw) return null;
-  for (const part of raw.split(";")) {
-    const idx = part.indexOf("=");
-    if (idx <= 0) continue;
-    const k = part.slice(0, idx).trim();
-    if (k === name) return part.slice(idx + 1).trim();
-  }
-  return null;
-}
-
-async function verifyOwnerSessionCookie(
-  request: Request,
-  ownerToken: string,
-): Promise<{ valid: boolean; expiresAtIso: string | null }> {
-  const cookieVal = readCookie(request, OWNER_COOKIE_NAME);
-  if (!cookieVal) return { valid: false, expiresAtIso: null };
-  const dot = cookieVal.indexOf(".");
-  if (dot <= 0 || dot >= cookieVal.length - 1) return { valid: false, expiresAtIso: null };
-  const payloadB64 = cookieVal.slice(0, dot);
-  const sigB64 = cookieVal.slice(dot + 1);
-  const sigBytes = fromBase64Url(sigB64);
-  if (!sigBytes) return { valid: false, expiresAtIso: null };
-  const key = await deriveSessionKey(ownerToken);
-  const ok = await crypto.subtle.verify(
-    "HMAC",
-    key,
-    sigBytes,
-    new TextEncoder().encode(payloadB64),
-  );
-  if (!ok) return { valid: false, expiresAtIso: null };
-  const payloadBytes = fromBase64Url(payloadB64);
-  if (!payloadBytes) return { valid: false, expiresAtIso: null };
-  try {
-    const parsed = JSON.parse(new TextDecoder().decode(payloadBytes)) as { v?: number; exp?: number };
-    if (parsed.v !== 1 || typeof parsed.exp !== "number" || Date.now() >= parsed.exp) {
-      return { valid: false, expiresAtIso: null };
-    }
-    return { valid: true, expiresAtIso: new Date(parsed.exp).toISOString() };
-  } catch {
-    return { valid: false, expiresAtIso: null };
-  }
-}
-
-function buildOwnerCookieHeader(value: string, url: URL, clear = false): string {
-  const isSecure = url.protocol === "https:";
-  const attrs = [
-    `${OWNER_COOKIE_NAME}=${clear ? "" : value}`,
-    "HttpOnly",
-    "SameSite=Strict",
-    "Path=/api",
-  ];
-  if (isSecure) attrs.push("Secure");
-  if (clear) attrs.push("Max-Age=0");
-  return attrs.join("; ");
 }
 
 function isLearnRoute(pathname: string): boolean {
@@ -410,72 +316,92 @@ function jsonResponse(
   });
 }
 
-function parseJsonMap<T>(raw: string | undefined): Record<string, T> {
-  if (!raw) return {};
-  try {
-    const parsed = JSON.parse(raw);
-    return typeof parsed === "object" && parsed !== null ? parsed : {};
-  } catch {
-    return {};
+function checkSameOriginCsrf(
+  request: Request,
+  origin: string,
+  previewMode: boolean,
+): Response | null {
+  const reqOrigin = request.headers.get("Origin");
+  if (!reqOrigin || reqOrigin !== origin) {
+    return jsonResponse({ error: "cross_origin_rejected" }, 403, { previewMode, noIndex: true });
   }
+  if (request.headers.get("X-KnowRelay-CSRF") !== "1") {
+    return jsonResponse({ error: "csrf_header_required" }, 403, { previewMode, noIndex: true });
+  }
+  return null;
 }
 
-function pruneExpiredSessions(nowMs: number): void {
-  for (const [id, sess] of activeSessions.entries()) {
-    if (nowMs - sess.createdAtMs > sess.maxDurationMs) {
-      activeSessions.delete(id);
-    }
-  }
-  const cutoff = nowMs - 3600 * 1000;
-  while (sessionTimestampsMs.length > 0 && sessionTimestampsMs[0] < cutoff) {
-    sessionTimestampsMs.shift();
-  }
+function isOwnerBearerValid(request: Request, env: Env): boolean {
+  if (!env.KNOWRELAY_OWNER_TOKEN || env.KNOWRELAY_OWNER_TOKEN.length < 16) return false;
+  const auth = request.headers.get("Authorization") || "";
+  const bearer = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+  return Boolean(bearer && timingSafeEqual(bearer, env.KNOWRELAY_OWNER_TOKEN));
 }
 
-async function verifyOwnerRequest(
+async function resolveAuthenticatedUser(
+  request: Request,
+  env: Env,
+): Promise<{ user: UserRow; via: "session" | "owner_bearer" } | null> {
+  if (!env.DB) return null;
+  if (isOwnerBearerValid(request, env)) {
+    const sys = await ensureSystemOwnerUser(env.DB);
+    return { user: sys, via: "owner_bearer" };
+  }
+  const secret = getSigningSecret(env);
+  if (secret.length < 16) return null;
+  const sess = await verifyUserSessionCookie(request, secret);
+  if (!sess.valid || !sess.sub) return null;
+  const user = await getUserBySub(env.DB, sess.sub);
+  if (!user) return null;
+  return { user, via: "session" };
+}
+
+async function requireAuthenticatedUser(
   request: Request,
   env: Env,
   origin: string,
   previewMode: boolean,
-  options: { allowGetWithoutCsrf?: boolean } = {},
-): Promise<Response | null> {
-  if (!env.KNOWRELAY_OWNER_TOKEN || env.KNOWRELAY_OWNER_TOKEN.length < 16) {
-    return jsonResponse(
-      {
-        error: "live_auth_not_configured",
-        message: "Owner access code is not configured on the server.",
-      },
-      503,
-      { previewMode, noIndex: true },
-    );
+  options: { allowGetWithoutCsrf?: boolean; requireAdmin?: boolean } = {},
+): Promise<{ ok: true; user: UserRow; via: "session" | "owner_bearer" } | { ok: false; res: Response }> {
+  const isRead = (request.method === "GET" || request.method === "HEAD") && options.allowGetWithoutCsrf;
+  const bearerOk = isOwnerBearerValid(request, env);
+  if (!isRead && !bearerOk) {
+    const csrfErr = checkSameOriginCsrf(request, origin, previewMode);
+    if (csrfErr) return { ok: false, res: csrfErr };
   }
-  const isReadGet = (request.method === "GET" || request.method === "HEAD") && options.allowGetWithoutCsrf;
-  if (!isReadGet) {
-    const reqOrigin = request.headers.get("Origin");
-    if (!reqOrigin || reqOrigin !== origin) {
-      return jsonResponse({ error: "cross_origin_rejected" }, 403, { previewMode, noIndex: true });
-    }
-    if (request.headers.get("X-KnowRelay-CSRF") !== "1") {
-      return jsonResponse({ error: "csrf_header_required" }, 403, { previewMode, noIndex: true });
-    }
+  if (!env.DB) {
+    return {
+      ok: false,
+      res: jsonResponse({ error: "database_unavailable", message: "Account database is unavailable." }, 503, {
+        previewMode,
+        noIndex: true,
+      }),
+    };
   }
-  const authHeader = request.headers.get("Authorization") || "";
-  const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-  if (bearer && timingSafeEqual(bearer, env.KNOWRELAY_OWNER_TOKEN)) {
-    return null;
+  const resolved = await resolveAuthenticatedUser(request, env);
+  if (!resolved) {
+    return {
+      ok: false,
+      res: jsonResponse(
+        {
+          error: "sign_in_required",
+          message: "Sign in with Google to use AI coaching, upload videos, and save personal packages.",
+        },
+        401,
+        { previewMode, noIndex: true },
+      ),
+    };
   }
-  const cookieRes = await verifyOwnerSessionCookie(request, env.KNOWRELAY_OWNER_TOKEN);
-  if (cookieRes.valid) {
-    return null;
+  if (options.requireAdmin && resolved.via !== "owner_bearer" && !resolved.user.is_owner) {
+    return {
+      ok: false,
+      res: jsonResponse({ error: "admin_required", message: "Owner permission required." }, 403, {
+        previewMode,
+        noIndex: true,
+      }),
+    };
   }
-  return jsonResponse(
-    {
-      error: "unauthorized",
-      message: "Enter your KnowRelay access code to unlock this feature.",
-    },
-    401,
-    { previewMode, noIndex: true },
-  );
+  return { ok: true, user: resolved.user, via: resolved.via };
 }
 
 async function streamR2KeyWithRange(
@@ -577,11 +503,39 @@ async function handleR2Media(
     return jsonResponse({ error: "invalid_media_id" }, 400, { previewMode, noIndex: true });
   }
   if (!env.MEDIA_BUCKET) {
-    return jsonResponse({ error: "media_bucket_unavailable" }, 503, {
-      previewMode,
-      noIndex: true,
-    });
+    return jsonResponse({ error: "media_bucket_unavailable" }, 503, { previewMode, noIndex: true });
   }
+
+  // Enforce strict ownership isolation for user-uploaded private media.
+  if (env.DB) {
+    const userPkg = await getUserPackageByMediaId(env.DB, mediaId);
+    if (userPkg) {
+      if (userPkg.visibility === "private") {
+        const auth = await resolveAuthenticatedUser(request, env);
+        if (!auth || (auth.user.google_sub !== userPkg.owner_sub && !auth.user.is_owner)) {
+          return jsonResponse({ error: "media_not_found", media_id: mediaId }, 404, {
+            previewMode,
+            noIndex: true,
+          });
+        }
+      }
+      const res = await streamR2KeyWithRange(
+        request,
+        env.MEDIA_BUCKET,
+        userPkg.r2_media_key,
+        userPkg.mime_type,
+        userPkg.visibility === "private" ? "no-store" : "public, max-age=86400",
+        previewMode,
+        userPkg.visibility === "private",
+      );
+      if (res) return res;
+      return jsonResponse({ error: "media_not_found", media_id: mediaId }, 404, {
+        previewMode,
+        noIndex: true,
+      });
+    }
+  }
+
   const webmRes = await streamR2KeyWithRange(
     request,
     env.MEDIA_BUCKET,
@@ -606,44 +560,14 @@ async function handleR2Media(
   });
 }
 
-async function readIngestLedger(bucket: R2BucketLike): Promise<IngestLedger> {
-  const obj = await bucket.get(INGEST_LEDGER_KEY);
-  if (!obj) {
-    return { cumulative_spend_usd: 0, request_count: 0, entries: [] };
-  }
+function parseJsonMap<T>(raw: string | undefined): Record<string, T> {
+  if (!raw) return {};
   try {
-    const parsed = JSON.parse(await obj.text()) as Partial<IngestLedger>;
-    const entries = Array.isArray(parsed.entries) ? parsed.entries : [];
-    const spend = Number(
-      entries.reduce((acc, e) => acc + Number(e.cost_usd || 0), 0).toFixed(6),
-    );
-    return { cumulative_spend_usd: spend, request_count: entries.length, entries };
+    const parsed = JSON.parse(raw);
+    return typeof parsed === "object" && parsed !== null ? parsed : {};
   } catch {
-    return { cumulative_spend_usd: 0, request_count: 0, entries: [] };
+    return {};
   }
-}
-
-async function appendIngestLedger(
-  bucket: R2BucketLike,
-  entry: IngestLedgerEntry,
-): Promise<IngestLedger> {
-  const current = await readIngestLedger(bucket);
-  const entries = [...current.entries, entry];
-  const spend = Number(entries.reduce((acc, e) => acc + Number(e.cost_usd || 0), 0).toFixed(6));
-  const next: IngestLedger = {
-    cumulative_spend_usd: spend,
-    request_count: entries.length,
-    entries,
-  };
-  await bucket.put(INGEST_LEDGER_KEY, JSON.stringify(next, null, 2) + "\n", {
-    httpMetadata: { contentType: "application/json; charset=utf-8" },
-  });
-  return next;
-}
-
-function getIngestCeilingUsd(env: Env): number {
-  const raw = Number(env.KNOWRELAY_INGEST_MAX_SPEND_USD || "0");
-  return Number.isFinite(raw) && raw > 0 ? raw : 0;
 }
 
 async function readJob(bucket: R2BucketLike, jobId: string): Promise<CreateJobRecord | null> {
@@ -670,7 +594,7 @@ function sanitizeHttpUrl(raw: string, fallback: string): string {
     const u = new URL(s);
     if (u.protocol === "https:" || u.protocol === "http:") return u.toString();
   } catch {
-    // Reject non-http(s) URLs cleanly.
+    // Reject non-http(s) URLs.
   }
   return fallback;
 }
@@ -712,6 +636,34 @@ function extractUsageTokens(data: Record<string, unknown>): {
   };
 }
 
+function buildPromptForJob(job: CreateJobRecord, targetLanguage: string): string {
+  return buildExtractionPrompt({
+    sourceLanguage: job.source_language,
+    targetLanguage,
+    domainContext: job.domain_context || null,
+    audioPresent: job.audio_present,
+    clipDurationSeconds: job.duration_seconds,
+  });
+}
+
+async function copyR2Object(
+  bucket: R2BucketLike,
+  srcKey: string,
+  destKey: string,
+  contentType: string,
+): Promise<void> {
+  const obj = await bucket.get(srcKey);
+  if (!obj) throw new Error(`Missing source object: ${srcKey}`);
+  if (obj.body) {
+    await bucket.put(destKey, obj.body, { httpMetadata: { contentType } });
+  } else {
+    await bucket.put(destKey, await obj.text(), { httpMetadata: { contentType } });
+  }
+  if (srcKey !== destKey) {
+    await bucket.delete(srcKey);
+  }
+}
+
 export async function handleFetch(
   request: Request,
   env: Env,
@@ -730,6 +682,7 @@ export async function handleFetch(
   const create = isCreateRoute(path);
 
   if (path === "/api/health") {
+    const pool = env.DB ? await getGlobalPoolSummary(env.DB).catch(() => null) : null;
     return jsonResponse(
       {
         ok: true,
@@ -737,17 +690,14 @@ export async function handleFetch(
         commit_sha: commitSha,
         preview_mode: previewMode,
         media_bucket_bound: Boolean(env.MEDIA_BUCKET),
+        db_bound: Boolean(env.DB),
         inference_enabled: env.INFERENCE_ENABLED === "true",
-        live_broker_configured: Boolean(
-          env.INFERENCE_ENABLED === "true" && env.KNOWRELAY_OWNER_TOKEN && env.GEMINI_API_KEY,
-        ),
+        google_auth_configured: isGoogleAuthConfigured(env),
+        live_broker_configured: Boolean(env.INFERENCE_ENABLED === "true" && env.GEMINI_API_KEY && env.DB),
         ingest_configured: Boolean(
-          env.INFERENCE_ENABLED === "true" &&
-            env.KNOWRELAY_OWNER_TOKEN &&
-            env.GEMINI_API_KEY &&
-            env.MEDIA_BUCKET &&
-            getIngestCeilingUsd(env) > 0,
+          env.INFERENCE_ENABLED === "true" && env.GEMINI_API_KEY && env.MEDIA_BUCKET && env.DB,
         ),
+        pool,
       },
       200,
       { previewMode, noIndex: true },
@@ -768,95 +718,149 @@ export async function handleFetch(
     );
   }
 
-  // ---------- Owner session cookie auth (HttpOnly, SameSite=Strict, Path=/api) ----------
-  if (path === "/api/auth/session") {
-    const configured = Boolean(env.KNOWRELAY_OWNER_TOKEN && env.KNOWRELAY_OWNER_TOKEN.length >= 16);
-    if (request.method === "GET") {
-      if (!configured) {
-        return jsonResponse(
-          { authenticated: false, configured: false, expires_at: null },
-          200,
-          { previewMode, noIndex: true },
-        );
-      }
-      const cookieRes = await verifyOwnerSessionCookie(request, env.KNOWRELAY_OWNER_TOKEN!);
+  // ---------- Google OpenID Connect Authentication ----------
+  if (path === "/api/auth/me" && request.method === "GET") {
+    const googleConfigured = isGoogleAuthConfigured(env);
+    const pool = env.DB ? await getGlobalPoolSummary(env.DB).catch(() => null) : null;
+    const resolved = await resolveAuthenticatedUser(request, env);
+    if (!resolved) {
       return jsonResponse(
         {
-          authenticated: cookieRes.valid,
-          configured: true,
-          expires_at: cookieRes.expiresAtIso,
+          authenticated: false,
+          google_configured: googleConfigured,
+          user: null,
+          credits: null,
+          pool,
         },
         200,
         { previewMode, noIndex: true },
       );
     }
-    if (request.method === "POST") {
-      if (!configured) {
-        return jsonResponse(
-          { error: "access_code_not_configured", message: "Server access code is not configured." },
-          503,
-          { previewMode, noIndex: true },
-        );
-      }
-      const reqOrigin = request.headers.get("Origin");
-      if (!reqOrigin || reqOrigin !== url.origin) {
-        return jsonResponse({ error: "cross_origin_rejected" }, 403, { previewMode, noIndex: true });
-      }
-      if (request.headers.get("X-KnowRelay-CSRF") !== "1") {
-        return jsonResponse({ error: "csrf_header_required" }, 403, { previewMode, noIndex: true });
-      }
-      let payload: Record<string, unknown>;
-      try {
-        payload = (await request.json()) as Record<string, unknown>;
-      } catch {
-        return jsonResponse({ error: "invalid_json" }, 400, { previewMode, noIndex: true });
-      }
-      const code =
-        typeof payload.access_code === "string"
-          ? payload.access_code.trim()
-          : typeof payload.owner_token === "string"
-            ? payload.owner_token.trim()
-            : "";
-      if (!code || !timingSafeEqual(code, env.KNOWRELAY_OWNER_TOKEN!)) {
-        return jsonResponse(
-          { error: "invalid_access_code", message: "Incorrect KnowRelay access code." },
-          401,
-          { previewMode, noIndex: true },
-        );
-      }
-      const minted = await mintOwnerSessionCookieValue(env.KNOWRELAY_OWNER_TOKEN!);
-      return jsonResponse(
-        { authenticated: true, configured: true, expires_at: minted.expiresAtIso },
-        200,
-        {
-          previewMode,
-          noIndex: true,
-          extraHeaders: { "Set-Cookie": buildOwnerCookieHeader(minted.value, url, false) },
+    return jsonResponse(
+      {
+        authenticated: true,
+        google_configured: googleConfigured,
+        user: {
+          sub: resolved.user.google_sub,
+          email: resolved.user.email,
+          name: resolved.user.name,
+          picture_url: resolved.user.picture_url,
+          is_owner: Boolean(resolved.user.is_owner),
         },
-      );
-    }
-    if (request.method === "DELETE") {
-      const reqOrigin = request.headers.get("Origin");
-      if (!reqOrigin || reqOrigin !== url.origin) {
-        return jsonResponse({ error: "cross_origin_rejected" }, 403, { previewMode, noIndex: true });
-      }
-      if (request.headers.get("X-KnowRelay-CSRF") !== "1") {
-        return jsonResponse({ error: "csrf_header_required" }, 403, { previewMode, noIndex: true });
-      }
-      return jsonResponse(
-        { authenticated: false, configured, expires_at: null },
-        200,
-        {
-          previewMode,
-          noIndex: true,
-          extraHeaders: { "Set-Cookie": buildOwnerCookieHeader("", url, true) },
-        },
-      );
-    }
-    return jsonResponse({ error: "method_not_allowed" }, 405, { previewMode, noIndex: true });
+        credits: formatUserCredits(resolved.user),
+        pool,
+      },
+      200,
+      { previewMode, noIndex: true },
+    );
   }
 
-  // Same-origin R2 video streaming (.webm and .mp4) with HTTP 206 byte-range seeking.
+  if (path === "/api/auth/google/start" && request.method === "GET") {
+    const returnTo = sanitizeReturnTo(url.searchParams.get("return_to"));
+    if (!isGoogleAuthConfigured(env) || !env.DB) {
+      const sep = returnTo.includes("?") ? "&" : "?";
+      return Response.redirect(`${url.origin}${returnTo}${sep}auth_notice=google_pending`, 302);
+    }
+    const state = randomUrlToken(24);
+    const nonce = randomUrlToken(24);
+    const codeVerifier = randomUrlToken(48);
+    const codeChallenge = await sha256Base64Url(codeVerifier);
+    await createOAuthState(env.DB, { state, nonce, codeVerifier, returnTo });
+    const redirectUri = `${url.origin}/api/auth/google/callback`;
+    const authUrl = buildGoogleAuthUrl({
+      clientId: env.GOOGLE_CLIENT_ID!.trim(),
+      redirectUri,
+      state,
+      nonce,
+      codeChallenge,
+    });
+    return Response.redirect(authUrl, 302);
+  }
+
+  if (path === "/api/auth/google/callback" && request.method === "GET") {
+    if (!isGoogleAuthConfigured(env) || !env.DB) {
+      return jsonResponse({ error: "google_auth_not_configured" }, 503, { previewMode, noIndex: true });
+    }
+    const oauthErr = url.searchParams.get("error");
+    if (oauthErr) {
+      return Response.redirect(`${url.origin}/?auth_error=${encodeURIComponent(oauthErr)}`, 302);
+    }
+    const state = url.searchParams.get("state") || "";
+    const code = url.searchParams.get("code") || "";
+    if (!state || !code) {
+      return Response.redirect(`${url.origin}/?auth_error=missing_oauth_params`, 302);
+    }
+    const stored = await consumeOAuthState(env.DB, state);
+    if (!stored) {
+      return Response.redirect(`${url.origin}/?auth_error=invalid_or_expired_state`, 302);
+    }
+
+    const tokenRes = await fetchImpl("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        code,
+        client_id: env.GOOGLE_CLIENT_ID!.trim(),
+        client_secret: env.GOOGLE_CLIENT_SECRET!.trim(),
+        redirect_uri: `${url.origin}/api/auth/google/callback`,
+        grant_type: "authorization_code",
+        code_verifier: stored.code_verifier,
+      }).toString(),
+    });
+    if (!tokenRes.ok) {
+      return Response.redirect(`${url.origin}/?auth_error=token_exchange_failed`, 302);
+    }
+    const tokenData = (await tokenRes.json()) as { id_token?: string };
+    if (!tokenData.id_token) {
+      return Response.redirect(`${url.origin}/?auth_error=missing_id_token`, 302);
+    }
+
+    let claims;
+    try {
+      claims = await verifyGoogleIdToken(tokenData.id_token, {
+        expectedAud: env.GOOGLE_CLIENT_ID!.trim(),
+        expectedNonce: stored.nonce,
+        fetchImpl,
+      });
+    } catch {
+      return Response.redirect(`${url.origin}/?auth_error=invalid_id_token`, 302);
+    }
+
+    const user = await ensureUserFromGoogle(env.DB, {
+      sub: claims.sub,
+      email: claims.email,
+      name: claims.name,
+      pictureUrl: claims.picture,
+      ownerEmail: env.KNOWRELAY_OWNER_EMAIL || null,
+    });
+    const minted = await mintUserSessionCookieValue(getSigningSecret(env), user.google_sub);
+    const dest = `${url.origin}${sanitizeReturnTo(stored.return_to)}`;
+    const redirectRes = new Response(null, {
+      status: 302,
+      headers: {
+        Location: dest,
+        "Set-Cookie": buildUserCookieHeader(minted.value, url, false),
+        "Cache-Control": "no-store",
+      },
+    });
+    return applySecurityHeaders(redirectRes, { previewMode, noStore: true, noIndex: true });
+  }
+
+  if (path === "/api/auth/logout" && request.method === "POST") {
+    const csrfErr = checkSameOriginCsrf(request, url.origin, previewMode);
+    if (csrfErr) return csrfErr;
+    return jsonResponse(
+      { ok: true, authenticated: false },
+      200,
+      {
+        previewMode,
+        noIndex: true,
+        extraHeaders: { "Set-Cookie": buildUserCookieHeader("", url, true) },
+      },
+    );
+  }
+
+  // ---------- Same-origin R2 video streaming (public + private owner-isolated) ----------
   if (path.startsWith("/media/")) {
     const mediaId = decodeURIComponent(path.slice("/media/".length))
       .replace(/\/$/, "")
@@ -864,25 +868,113 @@ export async function handleFetch(
     return handleR2Media(request, env, mediaId, previewMode);
   }
 
-  // Legacy fail-closed inference stub preserved.
   if (path.startsWith("/api/inference")) {
     return jsonResponse(
-      {
-        error: "inference_unavailable",
-        message: "Use authenticated /api/live/sessions or /api/create/* endpoints.",
-      },
+      { error: "inference_unavailable", message: "Sign in with Google to use /api/live/sessions or /api/create/*." },
       503,
       { previewMode, noIndex: true },
     );
   }
 
-  // ---------- Create Knowledge Package API (Owner-authorized, durable R2 budget) ----------
+  // ---------- Owner Maintenance Admin API (Bearer token or is_owner=1 Google account) ----------
+  if (path === "/api/admin/summary" && request.method === "GET") {
+    const auth = await requireAuthenticatedUser(request, env, url.origin, previewMode, {
+      allowGetWithoutCsrf: true,
+      requireAdmin: true,
+    });
+    if (!auth.ok) return auth.res;
+    return jsonResponse(await getAdminSummary(env.DB!), 200, { previewMode, noIndex: true });
+  }
+
+  if (path === "/api/admin/pool" && request.method === "POST") {
+    const auth = await requireAuthenticatedUser(request, env, url.origin, previewMode, {
+      requireAdmin: true,
+    });
+    if (!auth.ok) return auth.res;
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    await adminUpdatePool(env.DB!, {
+      poolLimitUsd: typeof body.pool_limit_usd === "number" ? body.pool_limit_usd : undefined,
+      defaultUserCreditUsd:
+        typeof body.default_user_credit_usd === "number" ? body.default_user_credit_usd : undefined,
+      maxGlobalConcurrentLive:
+        typeof body.max_global_concurrent_live === "number"
+          ? body.max_global_concurrent_live
+          : undefined,
+      maxUserConcurrentLive:
+        typeof body.max_user_concurrent_live === "number" ? body.max_user_concurrent_live : undefined,
+      liveSessionDurationS:
+        typeof body.live_session_duration_s === "number" ? body.live_session_duration_s : undefined,
+    });
+    return jsonResponse({ ok: true, pool: await getGlobalPoolSummary(env.DB!) }, 200, {
+      previewMode,
+      noIndex: true,
+    });
+  }
+
+  const adminUserMatch = /^\/api\/admin\/users\/([^/]+)\/credit$/.exec(path);
+  if (adminUserMatch && request.method === "POST") {
+    const auth = await requireAuthenticatedUser(request, env, url.origin, previewMode, {
+      requireAdmin: true,
+    });
+    if (!auth.ok) return auth.res;
+    const targetSub = decodeURIComponent(adminUserMatch[1]);
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const updated = await adminAdjustUserCredit(env.DB!, targetSub, {
+      setCreditLimitUsd:
+        typeof body.set_credit_limit_usd === "number" ? body.set_credit_limit_usd : undefined,
+      addCreditUsd: typeof body.add_credit_usd === "number" ? body.add_credit_usd : undefined,
+      note: typeof body.note === "string" ? body.note : undefined,
+    });
+    if (!updated) {
+      return jsonResponse({ error: "user_not_found" }, 404, { previewMode, noIndex: true });
+    }
+    return jsonResponse(
+      { ok: true, google_sub: updated.google_sub, credits: formatUserCredits(updated) },
+      200,
+      { previewMode, noIndex: true },
+    );
+  }
+
+  // ---------- Server-Synced Learning Progress ----------
+  const progMatch = /^\/api\/progress\/([a-z0-9][a-z0-9_-]{2,80})$/.exec(path);
+  if (progMatch) {
+    const pkgId = progMatch[1];
+    const auth = await requireAuthenticatedUser(request, env, url.origin, previewMode, {
+      allowGetWithoutCsrf: request.method === "GET",
+    });
+    if (!auth.ok) return auth.res;
+    if (request.method === "GET") {
+      const raw = await getUserProgress(env.DB!, auth.user.google_sub, pkgId);
+      return jsonResponse(
+        { package_id: pkgId, progress: raw ? JSON.parse(raw) : null },
+        200,
+        { previewMode, noIndex: true },
+      );
+    }
+    if (request.method === "PUT") {
+      const rawBody = await request.text();
+      if (rawBody.length > 65_536) {
+        return jsonResponse({ error: "payload_too_large" }, 413, { previewMode, noIndex: true });
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawBody);
+      } catch {
+        return jsonResponse({ error: "invalid_json" }, 400, { previewMode, noIndex: true });
+      }
+      await upsertUserProgress(env.DB!, auth.user.google_sub, pkgId, JSON.stringify(parsed));
+      return jsonResponse({ ok: true, package_id: pkgId }, 200, { previewMode, noIndex: true });
+    }
+    return jsonResponse({ error: "method_not_allowed" }, 405, { previewMode, noIndex: true });
+  }
+
+  // ---------- Self-Service Create Knowledge Package API ----------
   if (path === "/api/create/estimate") {
     if (request.method !== "POST") {
       return jsonResponse({ error: "method_not_allowed" }, 405, { previewMode, noIndex: true });
     }
-    const authErr = await verifyOwnerRequest(request, env, url.origin, previewMode);
-    if (authErr) return authErr;
+    const auth = await requireAuthenticatedUser(request, env, url.origin, previewMode);
+    if (!auth.ok) return auth.res;
     let payload: Record<string, unknown>;
     try {
       payload = (await request.json()) as Record<string, unknown>;
@@ -916,20 +1008,26 @@ export async function handleFetch(
       includeAudio,
       extraTargetLanguagesCount: extraLangs,
     });
-    const ceilingUsd = getIngestCeilingUsd(env);
-    const ledger = env.MEDIA_BUCKET
-      ? await readIngestLedger(env.MEDIA_BUCKET)
-      : { cumulative_spend_usd: 0, request_count: 0, entries: [] };
-    const remainingUsd = Number(Math.max(0, ceilingUsd - ledger.cumulative_spend_usd).toFixed(6));
+    const userCredits = formatUserCredits(auth.user);
+    const pool = await getGlobalPoolSummary(env.DB!);
+    const sufficientUser = estimate.total_estimated_cost_usd <= userCredits.remaining_usd;
+    const sufficientPool = estimate.total_estimated_cost_usd <= pool.remaining_usd;
     return jsonResponse(
       {
         estimate,
+        user_credits: userCredits,
         budget: {
-          ceiling_usd: ceilingUsd,
-          cumulative_spend_usd: ledger.cumulative_spend_usd,
-          remaining_usd: remainingUsd,
-          request_count: ledger.request_count,
-          sufficient: ceilingUsd > 0 && estimate.total_estimated_cost_usd <= remainingUsd,
+          ceiling_usd: userCredits.limit_usd,
+          remaining_usd: Math.min(userCredits.remaining_usd, pool.remaining_usd),
+          user_remaining_usd: userCredits.remaining_usd,
+          pool_remaining_usd: pool.remaining_usd,
+          pool_limit_usd: pool.pool_limit_usd,
+          sufficient: sufficientUser && sufficientPool,
+          reason: !sufficientUser
+            ? "user_credit_exhausted"
+            : !sufficientPool
+              ? "global_pool_exhausted"
+              : null,
         },
       },
       200,
@@ -941,8 +1039,8 @@ export async function handleFetch(
     if (request.method !== "POST") {
       return jsonResponse({ error: "method_not_allowed" }, 405, { previewMode, noIndex: true });
     }
-    const authErr = await verifyOwnerRequest(request, env, url.origin, previewMode);
-    if (authErr) return authErr;
+    const auth = await requireAuthenticatedUser(request, env, url.origin, previewMode);
+    if (!auth.ok) return auth.res;
     if (env.INFERENCE_ENABLED !== "true" || !env.GEMINI_API_KEY || !env.MEDIA_BUCKET) {
       return jsonResponse(
         { error: "ingest_not_configured", message: "Video ingestion service is unavailable." },
@@ -977,7 +1075,7 @@ export async function handleFetch(
     const provenanceNotes =
       typeof payload.provenance_notes === "string" && payload.provenance_notes.trim()
         ? payload.provenance_notes.trim()
-        : "Uploaded through the owner-authorized KnowRelay ingestion workflow.";
+        : "Uploaded by a signed-in KnowRelay user.";
     const thirdPartyNotes =
       typeof payload.third_party_rights_notes === "string" && payload.third_party_rights_notes.trim()
         ? payload.third_party_rights_notes.trim()
@@ -998,15 +1096,19 @@ export async function handleFetch(
     const safeFps = Number.isFinite(fps) && fps >= 0.2 && fps <= 2.0 ? fps : 1.0;
     const durationS = Number(payload.duration_seconds || 0);
     const fileSizeBytes = Number(payload.file_size_bytes || 0);
-    const mimeType = payload.mime_type === "video/mp4" ? "video/mp4" : payload.mime_type === "video/webm" ? "video/webm" : "";
+    const mimeType =
+      payload.mime_type === "video/mp4"
+        ? "video/mp4"
+        : payload.mime_type === "video/webm"
+          ? "video/webm"
+          : "";
     const sha256 = typeof payload.sha256 === "string" ? payload.sha256.trim().toLowerCase() : "";
 
     if (!title || !creator) {
-      return jsonResponse(
-        { error: "missing_metadata", message: "Title and creator are required." },
-        400,
-        { previewMode, noIndex: true },
-      );
+      return jsonResponse({ error: "missing_metadata", message: "Title and creator are required." }, 400, {
+        previewMode,
+        noIndex: true,
+      });
     }
     if (!mimeType) {
       return jsonResponse(
@@ -1046,14 +1148,18 @@ export async function handleFetch(
       includeAudio: payload.audio_present !== false,
       extraTargetLanguagesCount: extraLangs,
     });
-    const ceilingUsd = getIngestCeilingUsd(env);
-    const ledger = await readIngestLedger(env.MEDIA_BUCKET);
-    if (ceilingUsd <= 0 || ledger.cumulative_spend_usd + estimate.total_estimated_cost_usd > ceilingUsd) {
+    const userCredits = formatUserCredits(auth.user);
+    const pool = await getGlobalPoolSummary(env.DB!);
+    if (estimate.total_estimated_cost_usd > userCredits.remaining_usd) {
       return jsonResponse(
-        {
-          error: "budget_ceiling_exceeded",
-          message: `Estimated cost ($${estimate.total_estimated_cost_usd.toFixed(4)}) exceeds remaining ingestion budget ($${Math.max(0, ceilingUsd - ledger.cumulative_spend_usd).toFixed(4)}).`,
-        },
+        { error: "user_credit_exhausted", message: "Your remaining AI credits are insufficient for this video." },
+        402,
+        { previewMode, noIndex: true },
+      );
+    }
+    if (estimate.total_estimated_cost_usd > pool.remaining_usd) {
+      return jsonResponse(
+        { error: "global_pool_exhausted", message: "The public demo inference pool is currently exhausted." },
         402,
         { previewMode, noIndex: true },
       );
@@ -1068,6 +1174,7 @@ export async function handleFetch(
 
     const job: CreateJobRecord = {
       job_id: jobId,
+      owner_sub: auth.user.google_sub,
       package_id: packageId,
       media_id: mediaId,
       status: "created",
@@ -1107,15 +1214,19 @@ export async function handleFetch(
     const jobId = jobMatch[1];
     const sub = jobMatch[2] || "";
     const isReadSub = request.method === "GET" && (sub === "media" || sub === "view");
-    const authErr = await verifyOwnerRequest(request, env, url.origin, previewMode, {
+    const auth = await requireAuthenticatedUser(request, env, url.origin, previewMode, {
       allowGetWithoutCsrf: isReadSub,
     });
-    if (authErr) return authErr;
+    if (!auth.ok) return auth.res;
     if (!env.MEDIA_BUCKET) {
       return jsonResponse({ error: "media_bucket_unavailable" }, 503, { previewMode, noIndex: true });
     }
     const job = await readJob(env.MEDIA_BUCKET, jobId);
     if (!job) {
+      return jsonResponse({ error: "job_not_found" }, 404, { previewMode, noIndex: true });
+    }
+    // Strict owner isolation on drafts and uploads.
+    if (job.owner_sub && job.owner_sub !== auth.user.google_sub && !auth.user.is_owner) {
       return jsonResponse({ error: "job_not_found" }, 404, { previewMode, noIndex: true });
     }
 
@@ -1185,7 +1296,8 @@ export async function handleFetch(
           noIndex: true,
         });
       }
-      const uploadUrl = initRes.headers.get("X-Goog-Upload-URL") || initRes.headers.get("x-goog-upload-url");
+      const uploadUrl =
+        initRes.headers.get("X-Goog-Upload-URL") || initRes.headers.get("x-goog-upload-url");
       if (!uploadUrl) {
         return jsonResponse({ error: "gemini_upload_url_missing" }, 502, { previewMode, noIndex: true });
       }
@@ -1216,12 +1328,7 @@ export async function handleFetch(
       job.status = job.gemini_file_state === "ACTIVE" ? "gemini_active" : "gemini_processing";
       await writeJob(env.MEDIA_BUCKET, job);
       return jsonResponse(
-        {
-          ok: true,
-          state: job.gemini_file_state,
-          job_status: job.status,
-          gemini_file_name: job.gemini_file_name,
-        },
+        { ok: true, state: job.gemini_file_state, job_status: job.status, gemini_file_name: job.gemini_file_name },
         200,
         { previewMode, noIndex: true },
       );
@@ -1250,11 +1357,10 @@ export async function handleFetch(
         job.error_message = "Gemini Files API failed to process this video.";
       }
       await writeJob(env.MEDIA_BUCKET, job);
-      return jsonResponse(
-        { state: job.gemini_file_state, job_status: job.status },
-        200,
-        { previewMode, noIndex: true },
-      );
+      return jsonResponse({ state: job.gemini_file_state, job_status: job.status }, 200, {
+        previewMode,
+        noIndex: true,
+      });
     }
 
     if (sub === "extract" && request.method === "POST") {
@@ -1264,14 +1370,23 @@ export async function handleFetch(
       if (!job.gemini_file_uri || !job.gemini_file_name) {
         return jsonResponse({ error: "gemini_file_not_ready" }, 400, { previewMode, noIndex: true });
       }
-      const ceilingUsd = getIngestCeilingUsd(env);
-      const ledger = await readIngestLedger(env.MEDIA_BUCKET);
-      if (ceilingUsd <= 0 || ledger.cumulative_spend_usd + job.estimated_cost_usd > ceilingUsd) {
-        return jsonResponse(
-          { error: "budget_ceiling_exceeded", message: "Ingestion spending ceiling reached." },
-          402,
-          { previewMode, noIndex: true },
-        );
+      const reserveId = `res_ing_${crypto.randomUUID().replaceAll("-", "").slice(0, 14)}`;
+      const reservedMicros = usdToMicros(job.estimated_cost_usd);
+      const resv = await reserveBudgetAtomic(env.DB!, {
+        reservationId: reserveId,
+        googleSub: auth.user.google_sub,
+        kind: "ingest",
+        modelId: job.model_id,
+        reservedMicros,
+        durationSeconds: 300,
+        packageId: job.package_id,
+        note: `extract=${job.package_id}`,
+      });
+      if (!resv.ok) {
+        return jsonResponse({ error: resv.code, message: resv.message }, resv.status, {
+          previewMode,
+          noIndex: true,
+        });
       }
 
       job.status = "extracting";
@@ -1283,16 +1398,14 @@ export async function handleFetch(
       let totalIn = 0;
       let totalOut = 0;
       let totalThink = 0;
-      let totalCost = 0;
+      let totalCostUsd = 0;
+      let settled = false;
 
       try {
         const prompt = buildPromptForJob(job, primaryTarget);
         const genRes = await fetchImpl(`${GEMINI_API_BASE}/models/${job.model_id}:generateContent`, {
           method: "POST",
-          headers: {
-            "x-goog-api-key": env.GEMINI_API_KEY,
-            "Content-Type": "application/json",
-          },
+          headers: { "x-goog-api-key": env.GEMINI_API_KEY, "Content-Type": "application/json" },
           body: JSON.stringify({
             contents: [
               {
@@ -1320,18 +1433,13 @@ export async function handleFetch(
           job.status = "failed";
           job.error_message = `Gemini extraction failed (HTTP ${genRes.status}).`;
           await writeJob(env.MEDIA_BUCKET, job);
-          if (genRes.status !== 400) {
-            await appendIngestLedger(env.MEDIA_BUCKET, {
-              run_id: `${job.job_id}-failed`,
-              timestamp_utc: new Date().toISOString(),
-              model_id: job.model_id,
-              input_tokens: 0,
-              output_tokens: 0,
-              thinking_tokens: 0,
-              cost_usd: job.estimated_cost_usd,
-              note: `FAILED_CONSERVATIVE_RESERVE http=${genRes.status}`,
-            });
-          }
+          await settleReservationAtomic(env.DB!, {
+            reservationId: reserveId,
+            actualMicros: genRes.status === 400 ? 0 : reservedMicros,
+            newStatus: genRes.status === 400 ? "released" : "settled",
+            note: `extract_http_${genRes.status}`,
+          });
+          settled = true;
           return jsonResponse(
             { error: "gemini_extract_failed", status: genRes.status, detail: errSnippet },
             502,
@@ -1350,18 +1458,7 @@ export async function handleFetch(
         totalIn += usage.inputTokens;
         totalOut += usage.outputTokens;
         totalThink += usage.thinkingTokens;
-        totalCost = Number((totalCost + mainCost).toFixed(6));
-
-        await appendIngestLedger(env.MEDIA_BUCKET, {
-          run_id: `${job.job_id}-extract`,
-          timestamp_utc: new Date().toISOString(),
-          model_id: job.model_id,
-          input_tokens: usage.inputTokens,
-          output_tokens: usage.outputTokens,
-          thinking_tokens: usage.thinkingTokens,
-          cost_usd: mainCost,
-          note: `create_job=${job.package_id} dur=${job.duration_seconds}s res=${job.media_resolution}`,
-        });
+        totalCostUsd = Number((totalCostUsd + mainCost).toFixed(6));
 
         const extracted = extractJsonText(genData);
         if (!extracted.text) {
@@ -1415,15 +1512,10 @@ export async function handleFetch(
         const extraBundles: ExtraTranslationBundle[] = [];
         for (const lang of extraTargets) {
           if (lang === detectedSrc) continue;
-          const curLedger = await readIngestLedger(env.MEDIA_BUCKET);
-          if (curLedger.cumulative_spend_usd + 0.01 > ceilingUsd) break;
           const txPrompt = buildExtraTranslationPrompt(baseCompiled.knowledgePackage, lang);
           const txRes = await fetchImpl(`${GEMINI_API_BASE}/models/${job.model_id}:generateContent`, {
             method: "POST",
-            headers: {
-              "x-goog-api-key": env.GEMINI_API_KEY,
-              "Content-Type": "application/json",
-            },
+            headers: { "x-goog-api-key": env.GEMINI_API_KEY, "Content-Type": "application/json" },
             body: JSON.stringify({
               contents: [{ role: "user", parts: [{ text: txPrompt }] }],
               generationConfig: {
@@ -1445,17 +1537,7 @@ export async function handleFetch(
           totalIn += txUsage.inputTokens;
           totalOut += txUsage.outputTokens;
           totalThink += txUsage.thinkingTokens;
-          totalCost = Number((totalCost + txCost).toFixed(6));
-          await appendIngestLedger(env.MEDIA_BUCKET, {
-            run_id: `${job.job_id}-tx-${lang}`,
-            timestamp_utc: new Date().toISOString(),
-            model_id: job.model_id,
-            input_tokens: txUsage.inputTokens,
-            output_tokens: txUsage.outputTokens,
-            thinking_tokens: txUsage.thinkingTokens,
-            cost_usd: txCost,
-            note: `extra_translation=${lang} pkg=${job.package_id}`,
-          });
+          totalCostUsd = Number((totalCostUsd + txCost).toFixed(6));
           const txText = extractJsonText(txData).text;
           if (txText) {
             const parsedTx = JSON.parse(txText) as {
@@ -1481,7 +1563,7 @@ export async function handleFetch(
                   input_tokens: totalIn,
                   output_tokens: totalOut,
                   thinking_tokens: totalThink,
-                  estimated_cost_usd: totalCost,
+                  estimated_cost_usd: totalCostUsd,
                   latency_ms: Date.now() - startedMs,
                   timestamp_utc: nowIso,
                 },
@@ -1493,6 +1575,17 @@ export async function handleFetch(
                 },
               )
             : baseCompiled;
+
+        await settleReservationAtomic(env.DB!, {
+          reservationId: reserveId,
+          actualMicros: usdToMicros(totalCostUsd),
+          newStatus: "settled",
+          inputTokens: totalIn,
+          outputTokens: totalOut,
+          thinkingTokens: totalThink,
+          note: `extract=${job.package_id} langs=${extraTargets.length + 1}`,
+        });
+        settled = true;
 
         await env.MEDIA_BUCKET.put(
           `drafts/${job.job_id}/package.json`,
@@ -1516,15 +1609,12 @@ export async function handleFetch(
         );
 
         job.status = "ready_for_review";
-        job.actual_cost_usd = totalCost;
-        job.tokens = {
-          input_tokens: totalIn,
-          output_tokens: totalOut,
-          thinking_tokens: totalThink,
-        };
+        job.actual_cost_usd = totalCostUsd;
+        job.tokens = { input_tokens: totalIn, output_tokens: totalOut, thinking_tokens: totalThink };
         job.error_message = null;
         await writeJob(env.MEDIA_BUCKET, job);
 
+        const refreshedUser = await getUserBySub(env.DB!, auth.user.google_sub);
         return jsonResponse(
           {
             ok: true,
@@ -1540,9 +1630,10 @@ export async function handleFetch(
               input_tokens: totalIn,
               output_tokens: totalOut,
               thinking_tokens: totalThink,
-              conservative_cost_usd: totalCost,
+              conservative_cost_usd: totalCostUsd,
               latency_ms: Date.now() - startedMs,
             },
+            credits: refreshedUser ? formatUserCredits(refreshedUser) : null,
             counts: {
               actions: ((finalCompiled.appPackageView.procedure_outline as unknown[]) || []).length,
               evidence: ((finalCompiled.appPackageView.evidence_explorer as unknown[]) || []).length,
@@ -1554,6 +1645,17 @@ export async function handleFetch(
           { previewMode, noIndex: true },
         );
       } catch (err) {
+        if (!settled) {
+          await settleReservationAtomic(env.DB!, {
+            reservationId: reserveId,
+            actualMicros: usdToMicros(totalCostUsd),
+            newStatus: totalCostUsd > 0 ? "settled" : "released",
+            inputTokens: totalIn,
+            outputTokens: totalOut,
+            thinkingTokens: totalThink,
+            note: "extract_exception",
+          });
+        }
         job.status = "failed";
         job.error_message = err instanceof Error ? err.message : "Extraction failed.";
         await writeJob(env.MEDIA_BUCKET, job);
@@ -1600,6 +1702,22 @@ export async function handleFetch(
           { previewMode, noIndex: true },
         );
       }
+      const body = (await request.json().catch(() => ({}))) as {
+        visibility?: string;
+        attribution_confirmed?: boolean;
+      };
+      const visibility: "private" | "public" = body.visibility === "public" ? "public" : "private";
+      if (visibility === "public" && !body.attribution_confirmed) {
+        return jsonResponse(
+          {
+            error: "attribution_confirmation_required",
+            message: "Confirm creator attribution and licensing before publishing publicly.",
+          },
+          400,
+          { previewMode, noIndex: true },
+        );
+      }
+
       const [mediaObj, pkgObj, viewObj, entryObj] = await Promise.all([
         env.MEDIA_BUCKET.get(`drafts/${job.job_id}/media.${job.file_ext}`),
         env.MEDIA_BUCKET.get(`drafts/${job.job_id}/package.json`),
@@ -1607,34 +1725,61 @@ export async function handleFetch(
         env.MEDIA_BUCKET.get(`drafts/${job.job_id}/entry.json`),
       ]);
       if (!mediaObj?.body || !pkgObj || !viewObj || !entryObj) {
-        return jsonResponse({ error: "draft_artifacts_incomplete" }, 409, {
-          previewMode,
-          noIndex: true,
-        });
+        return jsonResponse({ error: "draft_artifacts_incomplete" }, 409, { previewMode, noIndex: true });
       }
-      const mediaKey = `media/${job.media_id}.${job.file_ext}`;
-      await env.MEDIA_BUCKET.put(mediaKey, mediaObj.body, {
+
+      const r2MediaKey =
+        visibility === "public"
+          ? `media/${job.media_id}.${job.file_ext}`
+          : `user-media/${job.owner_sub}/${job.media_id}.${job.file_ext}`;
+      const r2PkgKey =
+        visibility === "public"
+          ? `packages/${job.package_id}.package.json`
+          : `user-packages/${job.owner_sub}/${job.package_id}.package.json`;
+      const r2ViewKey =
+        visibility === "public"
+          ? `packages/${job.package_id}.view.json`
+          : `user-packages/${job.owner_sub}/${job.package_id}.view.json`;
+
+      const entryObjParsed = JSON.parse(await entryObj.text()) as Record<string, unknown>;
+      entryObjParsed.visibility = visibility;
+      entryObjParsed.owner_sub = job.owner_sub;
+      entryObjParsed.source_kind =
+        visibility === "public" ? "published_extraction" : "user_private_extraction";
+
+      await env.MEDIA_BUCKET.put(r2MediaKey, mediaObj.body, {
         httpMetadata: { contentType: job.mime_type },
       });
-      await env.MEDIA_BUCKET.put(`packages/${job.package_id}.package.json`, await pkgObj.text(), {
+      await env.MEDIA_BUCKET.put(r2PkgKey, await pkgObj.text(), {
         httpMetadata: { contentType: "application/json; charset=utf-8" },
       });
-      await env.MEDIA_BUCKET.put(`packages/${job.package_id}.view.json`, await viewObj.text(), {
-        httpMetadata: { contentType: "application/json; charset=utf-8" },
-      });
-
-      const entry = JSON.parse(await entryObj.text()) as { package_id: string };
-      const idxObj = await env.MEDIA_BUCKET.get(PACKAGES_INDEX_KEY);
-      const idxData = idxObj
-        ? (JSON.parse(await idxObj.text()) as { packages?: Array<{ package_id: string }> })
-        : { packages: [] };
-      const others = (idxData.packages || []).filter((p) => p.package_id !== entry.package_id);
-      const nextIndex = { packages: [...others, entry] };
-      await env.MEDIA_BUCKET.put(PACKAGES_INDEX_KEY, JSON.stringify(nextIndex, null, 2) + "\n", {
+      await env.MEDIA_BUCKET.put(r2ViewKey, await viewObj.text(), {
         httpMetadata: { contentType: "application/json; charset=utf-8" },
       });
 
-      job.status = "published";
+      const nowMs = Date.now();
+      await insertUserPackage(env.DB!, {
+        package_id: job.package_id,
+        owner_sub: job.owner_sub,
+        media_id: job.media_id,
+        file_ext: job.file_ext,
+        mime_type: job.mime_type,
+        visibility,
+        title: job.title,
+        description: job.description,
+        creator: job.creator,
+        license_id: job.license_id,
+        license_url: job.license_url,
+        attribution_confirmed: body.attribution_confirmed ? 1 : 0,
+        r2_view_key: r2ViewKey,
+        r2_package_key: r2PkgKey,
+        r2_media_key: r2MediaKey,
+        entry_json: JSON.stringify(entryObjParsed),
+        created_at_ms: nowMs,
+        updated_at_ms: nowMs,
+        published_at_ms: visibility === "public" ? nowMs : null,
+      });
+
       await env.MEDIA_BUCKET.delete([
         `drafts/${job.job_id}/media.${job.file_ext}`,
         `drafts/${job.job_id}/package.json`,
@@ -1649,7 +1794,9 @@ export async function handleFetch(
           ok: true,
           package_id: job.package_id,
           media_id: job.media_id,
-          explore_url: `/explore/${encodeURIComponent(job.package_id)}/?saved=1`,
+          visibility,
+          explore_url: `/explore/${encodeURIComponent(job.package_id)}/?saved=1&vis=${visibility}`,
+          practice_url: `/learn/${encodeURIComponent(job.package_id)}/`,
         },
         200,
         { previewMode, noIndex: true },
@@ -1680,20 +1827,20 @@ export async function handleFetch(
     return jsonResponse({ error: "method_not_allowed" }, 405, { previewMode, noIndex: true });
   }
 
-  // ---------- Authenticated owner-only Live Interactions token broker ----------
+  // ---------- Gemini Live Sessions (Google-authenticated, D1 atomic budgets & concurrency) ----------
   if (path === "/api/live/sessions") {
     if (request.method !== "POST") {
       return jsonResponse({ error: "method_not_allowed" }, 405, { previewMode, noIndex: true });
     }
     if (env.INFERENCE_ENABLED !== "true" || !env.GEMINI_API_KEY) {
       return jsonResponse(
-        { error: "live_inference_disabled", message: "Live coaching is disabled in this environment." },
+        { error: "live_inference_disabled", message: "Live coaching is currently disabled." },
         503,
         { previewMode, noIndex: true },
       );
     }
-    const authErr = await verifyOwnerRequest(request, env, url.origin, previewMode);
-    if (authErr) return authErr;
+    const auth = await requireAuthenticatedUser(request, env, url.origin, previewMode);
+    if (!auth.ok) return auth.res;
 
     let payload: Record<string, unknown>;
     try {
@@ -1704,45 +1851,49 @@ export async function handleFetch(
     const packageId = typeof payload.package_id === "string" ? payload.package_id : "";
     const actionId = typeof payload.action_id === "string" ? payload.action_id : "";
     const model = typeof payload.model === "string" ? payload.model : "gemini-live-1";
-    const maxDurationS =
-      typeof payload.max_duration_seconds === "number" ? payload.max_duration_seconds : 180;
+    const pool = await ensurePoolRow(env.DB!);
+    const reqDur =
+      typeof payload.max_duration_seconds === "number"
+        ? payload.max_duration_seconds
+        : pool.live_session_duration_s;
+    const maxDurationS = Math.min(Math.max(15, Math.round(reqDur)), pool.live_session_duration_s);
     const systemInstruction =
-      typeof payload.system_instruction === "string" ? payload.system_instruction.slice(0, 4000) : "";
+      typeof payload.system_instruction === "string" ? payload.system_instruction.slice(0, 4500) : "";
     const tools = Array.isArray(payload.tools) ? payload.tools.slice(0, 6) : [];
 
     if (!SLUG_RE.test(packageId) || !SLUG_RE.test(actionId)) {
-      return jsonResponse({ error: "invalid_package_or_action_id" }, 400, { previewMode, noIndex: true });
+      return jsonResponse({ error: "invalid_package_or_action_id" }, 400, {
+        previewMode,
+        noIndex: true,
+      });
     }
     if (!LIVE_MODEL_ALLOWLIST.has(model)) {
       return jsonResponse({ error: "model_not_allowlisted" }, 400, { previewMode, noIndex: true });
     }
-    if (!Number.isFinite(maxDurationS) || maxDurationS < 15 || maxDurationS > MAX_SESSION_DURATION_S) {
-      return jsonResponse({ error: "invalid_max_duration" }, 400, { previewMode, noIndex: true });
-    }
 
-    const nowMs = Date.now();
-    pruneExpiredSessions(nowMs);
-    if (activeSessions.size >= MAX_CONCURRENT_SESSIONS) {
-      return jsonResponse({ error: "concurrency_limit_reached" }, 429, { previewMode, noIndex: true });
-    }
-    if (sessionTimestampsMs.length >= MAX_SESSIONS_PER_HOUR) {
-      return jsonResponse({ error: "rate_limit_exceeded" }, 429, { previewMode, noIndex: true });
-    }
-    const maxSpend = Number(env.KNOWRELAY_LIVE_MAX_SPEND_USD || "0");
-    if (!Number.isFinite(maxSpend) || maxSpend <= 0) {
-      return jsonResponse({ error: "live_budget_not_authorized" }, 503, { previewMode, noIndex: true });
-    }
-    const reservedUsd = Number(((maxDurationS / 60) * LIVE_USD_PER_MIN[model]).toFixed(6));
-    if (isolateSpendUsd + reservedUsd > maxSpend) {
-      return jsonResponse({ error: "budget_ceiling_exceeded" }, 402, { previewMode, noIndex: true });
+    const sessionId = `sess_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
+    const reservedMicros = estimateLiveMicros(model, maxDurationS);
+    const resv = await reserveBudgetAtomic(env.DB!, {
+      reservationId: sessionId,
+      googleSub: auth.user.google_sub,
+      kind: "live",
+      modelId: model,
+      reservedMicros,
+      durationSeconds: maxDurationS,
+      packageId,
+      actionId,
+      note: `live_session pkg=${packageId}`,
+    });
+    if (!resv.ok) {
+      return jsonResponse({ error: resv.code, message: resv.message }, resv.status, {
+        previewMode,
+        noIndex: true,
+      });
     }
 
     const createRes = await fetchImpl(`${GEMINI_API_BASE}/interactions`, {
       method: "POST",
-      headers: {
-        "x-goog-api-key": env.GEMINI_API_KEY,
-        "Content-Type": "application/json",
-      },
+      headers: { "x-goog-api-key": env.GEMINI_API_KEY, "Content-Type": "application/json" },
       body: JSON.stringify({
         model,
         store: false,
@@ -1750,53 +1901,72 @@ export async function handleFetch(
         generation_config: { thinking_level: "low" },
         ...(tools.length > 0 ? { tools } : {}),
       }),
-    });
-    if (!createRes.ok) {
-      return jsonResponse({ error: "upstream_create_failed", status: createRes.status }, 502, {
+    }).catch(() => null);
+
+    if (!createRes || !createRes.ok) {
+      await settleReservationAtomic(env.DB!, {
+        reservationId: sessionId,
+        actualMicros: 0,
+        newStatus: "released",
+        note: `upstream_create_failed_${createRes?.status ?? "net"}`,
+      });
+      return jsonResponse(
+        { error: "upstream_create_failed", status: createRes?.status ?? 0 },
+        502,
+        { previewMode, noIndex: true },
+      );
+    }
+
+    const created = (await createRes.json()) as { id?: string };
+    if (!created.id) {
+      await settleReservationAtomic(env.DB!, {
+        reservationId: sessionId,
+        actualMicros: 0,
+        newStatus: "released",
+        note: "upstream_missing_id",
+      });
+      return jsonResponse({ error: "upstream_missing_interaction_id" }, 502, {
         previewMode,
         noIndex: true,
       });
     }
-    const created = (await createRes.json()) as { id?: string };
-    if (!created.id) {
-      return jsonResponse({ error: "upstream_missing_interaction_id" }, 502, { previewMode, noIndex: true });
-    }
+    await attachInteractionToReservation(env.DB!, sessionId, created.id);
 
     const tokRes = await fetchImpl(`${GEMINI_API_BASE}/interactions/${created.id}/auth_tokens`, {
       method: "POST",
-      headers: {
-        "x-goog-api-key": env.GEMINI_API_KEY,
-        "Content-Type": "application/json",
-      },
+      headers: { "x-goog-api-key": env.GEMINI_API_KEY, "Content-Type": "application/json" },
       body: "{}",
-    });
-    if (!tokRes.ok) {
+    }).catch(() => null);
+
+    if (!tokRes || !tokRes.ok) {
       await fetchImpl(`${GEMINI_API_BASE}/interactions/${created.id}`, {
         method: "DELETE",
         headers: { "x-goog-api-key": env.GEMINI_API_KEY },
       }).catch(() => {});
-      return jsonResponse({ error: "upstream_token_failed", status: tokRes.status }, 502, {
-        previewMode,
-        noIndex: true,
+      await settleReservationAtomic(env.DB!, {
+        reservationId: sessionId,
+        actualMicros: 0,
+        newStatus: "released",
+        note: `upstream_token_failed_${tokRes?.status ?? "net"}`,
       });
+      return jsonResponse(
+        { error: "upstream_token_failed", status: tokRes?.status ?? 0 },
+        502,
+        { previewMode, noIndex: true },
+      );
     }
     const tokData = (await tokRes.json()) as { auth_token?: string; expires_at?: string };
     if (!tokData.auth_token) {
+      await settleReservationAtomic(env.DB!, {
+        reservationId: sessionId,
+        actualMicros: 0,
+        newStatus: "released",
+        note: "upstream_missing_token",
+      });
       return jsonResponse({ error: "upstream_missing_token" }, 502, { previewMode, noIndex: true });
     }
 
-    const sessionId = `sess_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
-    activeSessions.set(sessionId, {
-      sessionId,
-      interactionId: created.id,
-      model,
-      createdAtMs: nowMs,
-      maxDurationMs: maxDurationS * 1000,
-      reservedCostUsd: reservedUsd,
-    });
-    sessionTimestampsMs.push(nowMs);
-    isolateSpendUsd = Number((isolateSpendUsd + reservedUsd).toFixed(6));
-
+    const refreshed = await getUserBySub(env.DB!, auth.user.google_sub);
     return jsonResponse(
       {
         session_id: sessionId,
@@ -1807,7 +1977,8 @@ export async function handleFetch(
         max_duration_seconds: maxDurationS,
         server_termination_supported: true,
         termination_method: "DELETE /v1beta/interactions/{id}",
-        reserved_cost_usd: reservedUsd,
+        reserved_cost_usd: Number((reservedMicros / 1_000_000).toFixed(6)),
+        credits: refreshed ? formatUserCredits(refreshed) : null,
       },
       201,
       { previewMode, noIndex: true },
@@ -1819,54 +1990,163 @@ export async function handleFetch(
     if (request.method !== "POST") {
       return jsonResponse({ error: "method_not_allowed" }, 405, { previewMode, noIndex: true });
     }
-    const authErr = await verifyOwnerRequest(request, env, url.origin, previewMode);
-    if (authErr) return authErr;
+    const auth = await requireAuthenticatedUser(request, env, url.origin, previewMode);
+    if (!auth.ok) return auth.res;
     const sessionId = terminateMatch[1];
-    const sess = activeSessions.get(sessionId);
-    if (!sess) {
+    const row = await getReservation(env.DB!, sessionId);
+    if (!row || (row.google_sub !== auth.user.google_sub && !auth.user.is_owner)) {
       return jsonResponse({ error: "session_not_found" }, 404, { previewMode, noIndex: true });
     }
     let deleteStatus: number | null = null;
-    if (env.GEMINI_API_KEY) {
-      const delRes = await fetchImpl(`${GEMINI_API_BASE}/interactions/${sess.interactionId}`, {
+    if (row.interaction_id && env.GEMINI_API_KEY) {
+      const delRes = await fetchImpl(`${GEMINI_API_BASE}/interactions/${row.interaction_id}`, {
         method: "DELETE",
         headers: { "x-goog-api-key": env.GEMINI_API_KEY },
       }).catch(() => null);
       deleteStatus = delRes ? delRes.status : null;
     }
-    activeSessions.delete(sessionId);
+    const durS = Math.max(1, (Date.now() - row.created_at_ms) / 1000);
+    const actualMicros = Math.min(row.reserved_micros, estimateLiveMicros(row.model_id, durS));
+    await settleReservationAtomic(env.DB!, {
+      reservationId: sessionId,
+      actualMicros,
+      newStatus: "settled",
+      note: `terminated dur=${durS.toFixed(1)}s delete_http=${deleteStatus}`,
+    });
+    const refreshed = await getUserBySub(env.DB!, row.google_sub);
     return jsonResponse(
       {
         ok: true,
         session_id: sessionId,
         upstream_delete_status: deleteStatus,
-        duration_seconds: Number(((Date.now() - sess.createdAtMs) / 1000).toFixed(2)),
+        duration_seconds: Number(durS.toFixed(2)),
+        charged_cost_usd: Number((actualMicros / 1_000_000).toFixed(6)),
+        credits: refreshed ? formatUserCredits(refreshed) : null,
       },
       200,
       { previewMode, noIndex: true },
     );
   }
 
-  // Published knowledge package API (must-revalidate so newly published packages appear immediately).
+  // ---------- Public & Personal Knowledge Packages API ----------
   if (path === "/api/packages" || path === "/api/packages/") {
     if (request.method !== "GET") {
       return jsonResponse({ error: "method_not_allowed" }, 405, { previewMode, noIndex: true });
     }
+    const publicList: Array<Record<string, unknown>> = [];
     if (env.MEDIA_BUCKET) {
       const obj = await env.MEDIA_BUCKET.get(PACKAGES_INDEX_KEY);
       if (obj) {
-        const res = new Response(await obj.text(), {
-          status: 200,
-          headers: {
-            "Content-Type": "application/json; charset=utf-8",
-            "Cache-Control": "public, max-age=0, must-revalidate",
-          },
-        });
-        return applySecurityHeaders(res, { previewMode, noIndex: true });
+        const parsed = JSON.parse(await obj.text()) as { packages?: Array<Record<string, unknown>> };
+        publicList.push(...(parsed.packages || []));
+      }
+    } else {
+      const pkgs = parseJsonMap<Record<string, unknown>>(env.KNOWLEDGE_PACKAGES_JSON);
+      publicList.push(...Object.values(pkgs));
+    }
+
+    const myPackages: Array<Record<string, unknown>> = [];
+    if (env.DB) {
+      const seenPublic = new Set(publicList.map((p) => String(p.package_id || "")));
+      for (const row of await listPublicUserPackages(env.DB)) {
+        if (!seenPublic.has(row.package_id)) {
+          try {
+            const parsed = JSON.parse(row.entry_json) as Record<string, unknown>;
+            publicList.push({ ...parsed, visibility: "public", is_user_package: true });
+            seenPublic.add(row.package_id);
+          } catch {
+            // Skip malformed entry.
+          }
+        }
+      }
+      const auth = await resolveAuthenticatedUser(request, env);
+      if (auth) {
+        for (const row of await listOwnerUserPackages(env.DB, auth.user.google_sub)) {
+          try {
+            const parsed = JSON.parse(row.entry_json) as Record<string, unknown>;
+            myPackages.push({
+              ...parsed,
+              visibility: row.visibility,
+              is_owner: true,
+              is_user_package: true,
+            });
+          } catch {
+            // Skip malformed entry.
+          }
+        }
       }
     }
-    const pkgs = parseJsonMap<Record<string, unknown>>(env.KNOWLEDGE_PACKAGES_JSON);
-    return jsonResponse({ packages: Object.values(pkgs) }, 200, { previewMode, noIndex: true });
+
+    return jsonResponse(
+      { packages: publicList, my_packages: myPackages },
+      200,
+      { previewMode, noIndex: true },
+    );
+  }
+
+  const visMatch = /^\/api\/packages\/([a-z0-9][a-z0-9_-]{2,80})\/visibility$/.exec(path);
+  if (visMatch && request.method === "PATCH") {
+    const slug = visMatch[1];
+    const auth = await requireAuthenticatedUser(request, env, url.origin, previewMode);
+    if (!auth.ok) return auth.res;
+    if (PROTECTED_CORE_PACKAGES.has(slug)) {
+      return jsonResponse({ error: "core_package_protected" }, 403, { previewMode, noIndex: true });
+    }
+    if (!env.MEDIA_BUCKET || !env.DB) {
+      return jsonResponse({ error: "storage_unavailable" }, 503, { previewMode, noIndex: true });
+    }
+    const row = await getUserPackage(env.DB, slug);
+    if (!row || (row.owner_sub !== auth.user.google_sub && !auth.user.is_owner)) {
+      return jsonResponse({ error: "package_not_found" }, 404, { previewMode, noIndex: true });
+    }
+    const body = (await request.json().catch(() => ({}))) as {
+      visibility?: string;
+      attribution_confirmed?: boolean;
+    };
+    const nextVis: "private" | "public" = body.visibility === "public" ? "public" : "private";
+    if (nextVis === "public" && !body.attribution_confirmed && !row.attribution_confirmed) {
+      return jsonResponse(
+        { error: "attribution_confirmation_required", message: "Confirm attribution & license to publish." },
+        400,
+        { previewMode, noIndex: true },
+      );
+    }
+    if (nextVis !== row.visibility) {
+      const nextMediaKey =
+        nextVis === "public"
+          ? `media/${row.media_id}.${row.file_ext}`
+          : `user-media/${row.owner_sub}/${row.media_id}.${row.file_ext}`;
+      const nextPkgKey =
+        nextVis === "public"
+          ? `packages/${row.package_id}.package.json`
+          : `user-packages/${row.owner_sub}/${row.package_id}.package.json`;
+      const nextViewKey =
+        nextVis === "public"
+          ? `packages/${row.package_id}.view.json`
+          : `user-packages/${row.owner_sub}/${row.package_id}.view.json`;
+
+      await copyR2Object(env.MEDIA_BUCKET, row.r2_media_key, nextMediaKey, row.mime_type);
+      await copyR2Object(env.MEDIA_BUCKET, row.r2_package_key, nextPkgKey, "application/json; charset=utf-8");
+      await copyR2Object(env.MEDIA_BUCKET, row.r2_view_key, nextViewKey, "application/json; charset=utf-8");
+
+      const entry = JSON.parse(row.entry_json) as Record<string, unknown>;
+      entry.visibility = nextVis;
+      entry.source_kind =
+        nextVis === "public" ? "published_extraction" : "user_private_extraction";
+      await updateUserPackageVisibility(env.DB, {
+        packageId: row.package_id,
+        visibility: nextVis,
+        attributionConfirmed: Boolean(body.attribution_confirmed || row.attribution_confirmed),
+        r2ViewKey: nextViewKey,
+        r2PackageKey: nextPkgKey,
+        r2MediaKey: nextMediaKey,
+        entryJson: JSON.stringify(entry),
+      });
+    }
+    return jsonResponse({ ok: true, package_id: slug, visibility: nextVis }, 200, {
+      previewMode,
+      noIndex: true,
+    });
   }
 
   if (path.startsWith("/api/packages/")) {
@@ -1875,8 +2155,8 @@ export async function handleFetch(
       return jsonResponse({ error: "invalid_package_id" }, 400, { previewMode, noIndex: true });
     }
     if (request.method === "DELETE") {
-      const authErr = await verifyOwnerRequest(request, env, url.origin, previewMode);
-      if (authErr) return authErr;
+      const auth = await requireAuthenticatedUser(request, env, url.origin, previewMode);
+      if (!auth.ok) return auth.res;
       if (PROTECTED_CORE_PACKAGES.has(slug)) {
         return jsonResponse(
           { error: "core_package_protected", message: "Core demonstration packages cannot be deleted." },
@@ -1887,6 +2167,18 @@ export async function handleFetch(
       if (!env.MEDIA_BUCKET) {
         return jsonResponse({ error: "media_bucket_unavailable" }, 503, { previewMode, noIndex: true });
       }
+      const userPkg = env.DB ? await getUserPackage(env.DB, slug) : null;
+      if (userPkg) {
+        if (userPkg.owner_sub !== auth.user.google_sub && !auth.user.is_owner) {
+          return jsonResponse({ error: "package_not_found" }, 404, { previewMode, noIndex: true });
+        }
+        await env.MEDIA_BUCKET.delete([userPkg.r2_view_key, userPkg.r2_package_key, userPkg.r2_media_key]);
+        await deleteUserPackage(env.DB!, slug);
+        return jsonResponse({ ok: true, deleted_package_id: slug }, 200, { previewMode, noIndex: true });
+      }
+      if (!auth.user.is_owner) {
+        return jsonResponse({ error: "package_not_found" }, 404, { previewMode, noIndex: true });
+      }
       const viewObj = await env.MEDIA_BUCKET.get(`packages/${slug}.view.json`);
       if (!viewObj) {
         return jsonResponse({ error: "package_not_found", package_id: slug }, 404, {
@@ -1894,9 +2186,7 @@ export async function handleFetch(
           noIndex: true,
         });
       }
-      const viewJson = JSON.parse(await viewObj.text()) as {
-        source_media?: Array<{ media_id?: string; media_format?: string }>;
-      };
+      const viewJson = JSON.parse(await viewObj.text()) as { source_media?: Array<{ media_id?: string }> };
       const keysToDelete = [`packages/${slug}.view.json`, `packages/${slug}.package.json`];
       for (const m of viewJson.source_media || []) {
         if (m.media_id && SLUG_RE.test(m.media_id)) {
@@ -1908,17 +2198,38 @@ export async function handleFetch(
       if (idxObj) {
         const idx = JSON.parse(await idxObj.text()) as { packages?: Array<{ package_id: string }> };
         const filtered = (idx.packages || []).filter((p) => p.package_id !== slug);
-        await env.MEDIA_BUCKET.put(
-          PACKAGES_INDEX_KEY,
-          JSON.stringify({ packages: filtered }, null, 2) + "\n",
-          { httpMetadata: { contentType: "application/json; charset=utf-8" } },
-        );
+        await env.MEDIA_BUCKET.put(PACKAGES_INDEX_KEY, JSON.stringify({ packages: filtered }, null, 2) + "\n", {
+          httpMetadata: { contentType: "application/json; charset=utf-8" },
+        });
       }
       return jsonResponse({ ok: true, deleted_package_id: slug }, 200, { previewMode, noIndex: true });
     }
 
     if (request.method !== "GET") {
       return jsonResponse({ error: "method_not_allowed" }, 405, { previewMode, noIndex: true });
+    }
+    if (env.DB && env.MEDIA_BUCKET) {
+      const userPkg = await getUserPackage(env.DB, slug);
+      if (userPkg) {
+        if (userPkg.visibility === "private") {
+          const auth = await resolveAuthenticatedUser(request, env);
+          if (!auth || (auth.user.google_sub !== userPkg.owner_sub && !auth.user.is_owner)) {
+            return jsonResponse({ error: "package_not_found", package_id: slug }, 404, {
+              previewMode,
+              noIndex: true,
+            });
+          }
+        }
+        const obj = await env.MEDIA_BUCKET.get(userPkg.r2_view_key);
+        if (obj) {
+          const viewData = JSON.parse(await obj.text()) as Record<string, unknown>;
+          return jsonResponse(
+            { ...viewData, visibility: userPkg.visibility },
+            200,
+            { previewMode, noIndex: userPkg.visibility === "private" },
+          );
+        }
+      }
     }
     if (env.MEDIA_BUCKET) {
       const obj = await env.MEDIA_BUCKET.get(`packages/${slug}.view.json`);
@@ -1947,10 +2258,7 @@ export async function handleFetch(
   // Media manifests API.
   if (path === "/api/manifests" || path === "/api/manifests/") {
     const manifests = parseJsonMap<Record<string, unknown>>(env.MEDIA_MANIFESTS_JSON);
-    return jsonResponse({ manifests: Object.values(manifests) }, 200, {
-      previewMode,
-      noIndex: true,
-    });
+    return jsonResponse({ manifests: Object.values(manifests) }, 200, { previewMode, noIndex: true });
   }
 
   if (path.startsWith("/api/manifests/")) {
@@ -1995,18 +2303,17 @@ export async function handleFetch(
   });
 }
 
-function buildPromptForJob(job: CreateJobRecord, targetLanguage: string): string {
-  return buildExtractionPrompt({
-    sourceLanguage: job.source_language,
-    targetLanguage,
-    domainContext: job.domain_context || null,
-    audioPresent: job.audio_present,
-    clipDurationSeconds: job.duration_seconds,
-  });
-}
-
 export default {
   fetch(request: Request, env: Env): Promise<Response> {
     return handleFetch(request, env);
+  },
+  async scheduled(_event: unknown, env: Env, ctx?: { waitUntil(p: Promise<unknown>): void }) {
+    if (!env.DB) return;
+    const job = reapExpiredLiveSessions(env.DB, {
+      geminiApiKey: env.GEMINI_API_KEY,
+      geminiApiBase: GEMINI_API_BASE,
+    });
+    if (ctx) ctx.waitUntil(job);
+    else await job;
   },
 };

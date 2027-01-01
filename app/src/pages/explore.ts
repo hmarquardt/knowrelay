@@ -8,6 +8,7 @@ import {
   uncertaintyCategoryLabel,
 } from "../lib/format";
 import { extractPackageSlug } from "../lib/routing";
+import { extractTacitMoments } from "../lib/tacit";
 import { getSourceDisplay, getTranslation, packageTitleText, resolveText } from "../lib/text";
 import { computeAlignedScrollTop, resolvePlaybackSync } from "../lib/videoSync";
 import type {
@@ -17,7 +18,7 @@ import type {
   ProcedureOutlineItem,
 } from "../types/contract";
 
-type StudioTab = "procedure" | "claims" | "evidence" | "glossary" | "uncertainty";
+type StudioTab = "procedure" | "tacit" | "claims" | "evidence" | "glossary" | "uncertainty";
 
 interface ExplorerState {
   activeLang: string;
@@ -248,10 +249,15 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
   const isBilingual = !isUndMode && view.languages.length > 1;
   const firstAction = view.procedure_outline[0] || null;
 
+  const requestedTab = qs.get("tab")?.trim() as StudioTab | undefined;
+  const savedVis = qs.get("vis");
+  const validTabs = new Set<StudioTab>(["procedure", "tacit", "claims", "evidence", "glossary", "uncertainty"]);
+  const initialTab: StudioTab = requestedTab && validTabs.has(requestedTab) ? requestedTab : "procedure";
+
   const state: ExplorerState = {
     activeLang: isBilingual ? "side-by-side" : isUndMode ? "en" : view.languages[0]?.code || "en",
     activeMediaId: view.source_media[0]?.media_id || "",
-    activeTab: "procedure",
+    activeTab: initialTab,
     autoFollow: true,
     selectedStageId: firstAction?.stage_id || null,
     selectedActionId: firstAction?.action_id || null,
@@ -305,9 +311,15 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
         ),
       ].join("");
 
+  const tacitMoments = extractTacitMoments(view);
+
   const savedBannerHtml = justSaved
     ? `<div class="notice notice-success" role="status">
-         <p><strong>Saved to the KnowRelay Library.</strong> This package is now publicly browsable and linked with its creator attribution and license.</p>
+         <p><strong>${savedVis === "public" ? "Published to the KnowRelay Public Library." : "Saved privately to My Library."}</strong>${
+           savedVis === "public"
+             ? " Anyone can now browse this package with its creator attribution and license."
+             : " Only your signed-in Google account can view or stream this package. You can publish it anytime from the Library."
+         } <a href="/learn/${encodeURIComponent(view.package_id)}/">Practice this skill →</a></p>
        </div>`
     : "";
 
@@ -330,11 +342,16 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
              }
            </div>
            <div class="act-actions">
-             <button type="button" class="btn btn-primary btn-sm" id="approve-publish-btn">Approve &amp; Save to Library</button>
+             <button type="button" class="btn btn-primary btn-sm" id="save-private-btn">Save to My Library (Private)</button>
+             <button type="button" class="btn btn-copper btn-sm" id="approve-publish-btn">Save &amp; Publish Publicly</button>
              <button type="button" class="btn btn-sm" id="discard-draft-btn">Discard Draft</button>
            </div>
          </div>
-         <p id="draft-action-msg" class="muted mt-sm" role="status" aria-live="polite">Play the video, verify evidence links and open uncertainties, then save to the library when satisfied.</p>
+         <label class="check-label mt-sm">
+           <input type="checkbox" id="draft-attr-confirm" />
+           <span class="muted">Required for public publishing: I confirm creator attribution, license, and rights information are accurate.</span>
+         </label>
+         <p id="draft-action-msg" class="muted mt-sm" role="status" aria-live="polite">Play the video, inspect evidence links and uncertainties, then save privately (default) or publish publicly.</p>
        </div>`
     : "";
 
@@ -363,6 +380,7 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
       <div class="tag-row">
         <span class="tag ${draftInfo ? "tag-warning" : "tag-observed_action"}">${escapeHtml(sourceKindLabel)}</span>
         <span class="tag tag-neutral">${escapeHtml(reviewStatusLabel(view.review_summary.overall_status))}</span>
+        ${draftInfo ? "" : `<a class="btn btn-primary btn-sm" href="/learn/${encodeURIComponent(view.package_id)}/">Practice this skill</a>`}
       </div>
     </div>
 
@@ -377,6 +395,7 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
     <div class="studio-tabs-strip">
       <div class="tab-bar" role="tablist" aria-label="Inspector sections">
         <button type="button" class="tab-btn" role="tab" id="tab-procedure" data-tab="procedure" aria-controls="panel-inspector">Procedure (${view.procedure_outline.length})</button>
+        <button type="button" class="tab-btn" role="tab" id="tab-tacit" data-tab="tacit" aria-controls="panel-inspector">Beyond the transcript (${tacitMoments.length})</button>
         <button type="button" class="tab-btn" role="tab" id="tab-claims" data-tab="claims" aria-controls="panel-inspector">Claims (${view.procedure_outline.reduce((n, a) => n + a.claims.length, 0)})</button>
         <button type="button" class="tab-btn" role="tab" id="tab-evidence" data-tab="evidence" aria-controls="panel-inspector">Evidence (${view.evidence_explorer.length})</button>
         <button type="button" class="tab-btn" role="tab" id="tab-glossary" data-tab="glossary" aria-controls="panel-inspector">Glossary (${view.glossary.length})</button>
@@ -414,41 +433,63 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
     </div>
   `;
 
-  // Wire draft approve/discard controls
+  // Wire draft private/public save & discard controls
   if (draftInfo) {
+    const savePrivBtn = shellEl.querySelector<HTMLButtonElement>("#save-private-btn");
     const approveBtn = shellEl.querySelector<HTMLButtonElement>("#approve-publish-btn");
     const discardBtn = shellEl.querySelector<HTMLButtonElement>("#discard-draft-btn");
+    const attrCheck = shellEl.querySelector<HTMLInputElement>("#draft-attr-confirm");
     const draftMsg = shellEl.querySelector<HTMLElement>("#draft-action-msg")!;
 
-    approveBtn?.addEventListener("click", async () => {
-      approveBtn.disabled = true;
-      if (discardBtn) discardBtn.disabled = true;
-      draftMsg.textContent = "Publishing package and media to KnowRelay Library…";
+    const setBusy = (busy: boolean) => {
+      if (savePrivBtn) savePrivBtn.disabled = busy;
+      if (approveBtn) approveBtn.disabled = busy;
+      if (discardBtn) discardBtn.disabled = busy;
+    };
+
+    const saveDraft = async (visibility: "private" | "public") => {
+      if (visibility === "public" && !attrCheck?.checked) {
+        draftMsg.textContent = "Check the attribution & licensing confirmation box before publishing publicly.";
+        return;
+      }
+      setBusy(true);
+      draftMsg.textContent =
+        visibility === "public"
+          ? "Publishing package and media to the public Library…"
+          : "Saving package privately to My Library…";
       try {
         const res = await fetch(`/api/create/jobs/${encodeURIComponent(draftInfo!.job_id)}/publish`, {
           method: "POST",
           credentials: "same-origin",
-          headers: { "X-KnowRelay-CSRF": "1" },
+          headers: { "Content-Type": "application/json", "X-KnowRelay-CSRF": "1" },
+          body: JSON.stringify({
+            visibility,
+            attribution_confirmed: Boolean(attrCheck?.checked),
+          }),
         });
-        const data = (await res.json().catch(() => ({}))) as { explore_url?: string; message?: string; error?: string };
+        const data = (await res.json().catch(() => ({}))) as {
+          explore_url?: string;
+          message?: string;
+          error?: string;
+        };
         if (!res.ok || !data.explore_url) {
-          draftMsg.textContent = `Could not publish: ${data.message || data.error || `HTTP ${res.status}`}`;
-          approveBtn.disabled = false;
-          if (discardBtn) discardBtn.disabled = false;
+          draftMsg.textContent = `Could not save: ${data.message || data.error || `HTTP ${res.status}`}`;
+          setBusy(false);
           return;
         }
         window.location.href = data.explore_url;
       } catch {
-        draftMsg.textContent = "Network error while publishing draft.";
-        approveBtn.disabled = false;
-        if (discardBtn) discardBtn.disabled = false;
+        draftMsg.textContent = "Network error while saving draft.";
+        setBusy(false);
       }
-    });
+    };
+
+    savePrivBtn?.addEventListener("click", () => void saveDraft("private"));
+    approveBtn?.addEventListener("click", () => void saveDraft("public"));
 
     discardBtn?.addEventListener("click", async () => {
       if (!window.confirm("Discard this draft and delete its temporary uploaded video?")) return;
-      discardBtn.disabled = true;
-      if (approveBtn) approveBtn.disabled = true;
+      setBusy(true);
       draftMsg.textContent = "Deleting draft…";
       await fetch(`/api/create/jobs/${encodeURIComponent(draftInfo!.job_id)}`, {
         method: "DELETE",
@@ -691,9 +732,9 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
       card.classList.toggle("is-selected", eid === state.selectedEvidenceId);
       if (isPrimary) {
         card.setAttribute("aria-current", "step");
-        if (state.activeTab === "evidence") {
+        if (state.activeTab === "evidence" || state.activeTab === "tacit") {
           primaryCard = card;
-          primaryKey = `evidence:${eid}`;
+          primaryKey = `${state.activeTab}:${eid}`;
         }
       } else {
         card.removeAttribute("aria-current");
@@ -1135,6 +1176,43 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
     `;
   }
 
+  function renderTacitTab(): string {
+    if (tacitMoments.length === 0) {
+      return `<p class="muted">No non-verbal or visual-pointer intervals were identified in this package.</p>`;
+    }
+    return `
+      <div class="notice">
+        <p><strong>Beyond the transcript:</strong> Real moments where video reveals hand placement, tool angle, spatial alignment, visual inspection, or silent technique that spoken words alone leave incomplete. All items carry their epistemic label and link directly to the source footage.</p>
+      </div>
+      ${tacitMoments
+        .map((m) => {
+          const isLive = state.playbackActiveEvidenceIds.includes(m.evidence_id);
+          return `
+            <article class="evidence-card tacit-card${m.evidence_id === state.selectedEvidenceId ? " is-selected" : ""}${isLive ? " is-playback-active" : ""}" data-evidence-id="${escapeHtml(m.evidence_id)}">
+              <div class="action-title-row">
+                <button type="button" class="seek-btn" data-seek-ev="${escapeHtml(m.evidence_id)}">Seek ${escapeHtml(m.timestamp_label)}</button>
+                <span class="tag-row">
+                  <span class="tag tag-warning">${escapeHtml(m.category_label)}</span>
+                  <span class="tag tag-${escapeHtml(m.epistemic_status)}">${escapeHtml(epistemicLabel(m.epistemic_status))}</span>
+                </span>
+              </div>
+              <div class="bilingual-grid">
+                <div class="lang-pane">
+                  <div class="lang-pane-label">Transcript alone</div>
+                  <div class="muted">${escapeHtml(m.transcript_text)}</div>
+                </div>
+                <div class="lang-pane">
+                  <div class="lang-pane-label">Observed in video (multimodal)</div>
+                  <div>${escapeHtml(m.visual_observation)}</div>
+                </div>
+              </div>
+              <p class="muted mt-sm"><strong>Why video matters here:</strong> ${escapeHtml(m.why_beyond_transcript)}</p>
+            </article>`;
+        })
+        .join("")}
+    `;
+  }
+
   function renderInspector(): void {
     shellEl.querySelectorAll<HTMLButtonElement>(".tab-btn").forEach((btn) => {
       const isCurrent = btn.dataset.tab === state.activeTab;
@@ -1146,6 +1224,9 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
     switch (state.activeTab) {
       case "procedure":
         panelEl.innerHTML = renderProcedureTab();
+        break;
+      case "tacit":
+        panelEl.innerHTML = renderTacitTab();
         break;
       case "claims":
         panelEl.innerHTML = renderClaimsTab();

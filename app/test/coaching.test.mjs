@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildBoundedStepContext, validateLiveObservation } from "../src/lib/coachingEngine.ts";
+import {
+  assessCoachingReadiness,
+  buildBoundedStepContext,
+  validateLiveObservation,
+} from "../src/lib/coachingEngine.ts";
 
 const now = "2026-12-31T23:45:00Z";
 const prov = {
@@ -239,4 +243,24 @@ test("validateLiveObservation accepts valid next step only when consistent and p
   );
   assert.equal(occluded.advisory_ai_consistent, false);
   assert.equal(occluded.valid_proposed_next_action_id, null);
+});
+
+test("assessCoachingReadiness distinguishes ready, limited, and insufficient packages", () => {
+  const ready = assessCoachingReadiness(MOCK_VIEW);
+  assert.equal(ready.level, "ready");
+  assert.equal(ready.actionsWithEvidence, 3);
+  assert.equal(ready.actionsWithCues, 1);
+
+  const limited = assessCoachingReadiness({
+    ...MOCK_VIEW,
+    initial_coaching_state: { checkpoints: [] },
+  });
+  assert.equal(limited.level, "limited");
+  assert.ok(limited.reasons.some((r) => /completion cues/i.test(r)));
+
+  const empty = assessCoachingReadiness({
+    ...MOCK_VIEW,
+    procedure_outline: [],
+  });
+  assert.equal(empty.level, "insufficient");
 });

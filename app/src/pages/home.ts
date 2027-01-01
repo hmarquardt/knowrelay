@@ -8,15 +8,16 @@ export function renderHome(root: HTMLElement): void {
       <section class="hero">
         <div class="container hero-grid">
           <div>
-            <p class="eyebrow eyebrow-light">Elastic Banana · Knowledge Preservation Studio</p>
-            <h1>Human knowledge. Passed forward.</h1>
+            <p class="eyebrow eyebrow-light">Elastic Banana · Multimodal Apprenticeship Platform</p>
+            <h1>What if expertise could outlive the expert?</h1>
             <p class="lead">
-              Practical expertise is fragile. When a master craftsperson retires, speaks another language,
-              or works too quickly for written notes, what they know can disappear. KnowRelay turns recorded
-              demonstrations into structured, evidence-linked, multilingual apprenticeships — without hiding uncertainty.
+              KnowRelay transforms demonstrations of human skills into interactive knowledge that can be
+              preserved, translated, and taught to anyone, anywhere — including the hand placement,
+              timing, and visual cues that experts communicate without words.
             </p>
+            <p class="hero-tagline">Preserve the knowledge. Remove the barriers. Teach the next generation.</p>
             <div class="hero-actions">
-              <a class="btn btn-light" href="/explore/enxertia-p1-full-segmented-v2/">Open Evidence Studio</a>
+              <a class="btn btn-light" href="/explore/enxertia-p1-full-segmented-v2/?tab=tacit">See Beyond the Transcript</a>
               <a class="btn btn-outline-light" href="/library/">Browse Library</a>
             </div>
           </div>
@@ -26,19 +27,72 @@ export function renderHome(root: HTMLElement): void {
               <li>Every procedure links back to its original footage and creator attribution.</li>
               <li>Observations, spoken instructions, and model inferences are visibly separated.</li>
               <li>Unanswered questions and conflicting windows remain open until a human verifies them.</li>
-              <li>Live camera coaching is owner-gated and advisory only — you always confirm each step.</li>
+              <li>AI coaching is advisory only — you always confirm each completed step.</li>
             </ul>
           </aside>
         </div>
       </section>
 
-      <section class="section" aria-labelledby="acts-heading">
+      <section class="section" aria-labelledby="diff-heading">
+        <div class="container">
+          <p class="eyebrow">Why KnowRelay Is Different</p>
+          <h2 id="diff-heading">Not better video transcription — transferable human expertise</h2>
+          <div class="diff-grid">
+            <article class="diff-card">
+              <span class="diff-num">01</span>
+              <h3>See what words leave out</h3>
+              <p class="muted">
+                Capture techniques, gestures, hand placement, tool angles, and visual inspection cues that
+                ordinary transcripts miss when an expert says “cut here” or works in silence.
+              </p>
+            </article>
+            <article class="diff-card">
+              <span class="diff-num">02</span>
+              <h3>Learn without language barriers</h3>
+              <p class="muted">
+                Translate domain knowledge, technical equivalents, and practical instructions side by side
+                — not merely literal word-for-word captions.
+              </p>
+            </article>
+            <article class="diff-card">
+              <span class="diff-num">03</span>
+              <h3>Go from watching to doing</h3>
+              <p class="muted">
+                Practice step by step with synced reference clips, or opt into interactive Gemini Live
+                coaching that observes your workspace, spots mismatches, and guides recovery.
+              </p>
+            </article>
+          </div>
+
+          <div class="compare-grid" aria-label="Conventional video learning versus KnowRelay apprenticeship">
+            <div class="compare-card">
+              <p class="eyebrow">Conventional Video Learning</p>
+              <ul>
+                <li>Linear playback with no structured procedural steps or dependencies.</li>
+                <li>Transcripts lose silent actions, tool angles, and “like this” gestures.</li>
+                <li>Language barriers turn technical terms into confusing literal captions.</li>
+                <li>Passive watching with no feedback when a learner makes a mistake.</li>
+              </ul>
+            </div>
+            <div class="compare-card is-knowrelay">
+              <p class="eyebrow">KnowRelay Apprenticeship</p>
+              <ul>
+                <li>Structured stages, dependencies, recovery paths, and open uncertainties.</li>
+                <li>Timestamped <em>Beyond the transcript</em> visual observations linked to footage.</li>
+                <li>Side-by-side original language, literal rendering, and technical meaning.</li>
+                <li>Video-guided practice for everyone, plus Google sign-in Gemini Live coaching.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section section-band" aria-labelledby="acts-heading">
         <div class="container">
           <p class="eyebrow">Three-Act Demonstration</p>
-          <h2 id="acts-heading">Preserving expertise across three divides</h2>
+          <h2 id="acts-heading">One pipeline across generations, languages, and experience levels</h2>
           <p class="lead">
-            Explore extracted demonstrations across pottery, horticulture, and origami — all processed
-            through the same generalized pipeline. Start with any act below, no AI background required.
+            Explore real extracted demonstrations below — no account or AI background required.
           </p>
 
           <div class="acts-grid">
@@ -47,9 +101,9 @@ export function renderHome(root: HTMLElement): void {
                 <p class="eyebrow">Act I · Across Generations</p>
                 <h3>Traditional Pottery in Ghana</h3>
                 <p>
-                  An archival recording of hand-built pottery with no clear spoken narration. KnowRelay preserves
-                  observable physical steps and safety cues while refusing to invent quotations, language, or
-                  cultural meanings that the video alone cannot confirm.
+                  Five of seven recorded segments contain no spoken explanation. KnowRelay preserves
+                  observable scraping, clay handling, and rib-tool techniques while refusing to invent
+                  quotations or cultural meanings the video alone cannot confirm.
                 </p>
                 <p class="act-meta">
                   Source: <strong>daSupremo</strong> · CC BY-SA 4.0 · Visual observation mode (<span class="mono">und</span>)
@@ -57,6 +111,7 @@ export function renderHome(root: HTMLElement): void {
               </div>
               <div class="act-actions">
                 <a class="btn btn-primary" href="/explore/pottery-p1-seq/">Explore Pottery</a>
+                <a class="btn" href="/explore/pottery-p1-seq/?tab=tacit">Beyond Transcript</a>
               </div>
             </article>
 
@@ -65,9 +120,9 @@ export function renderHome(root: HTMLElement): void {
                 <p class="eyebrow">Act II · Across Languages</p>
                 <h3>Fruit Tree Grafting in Brazil</h3>
                 <p>
-                  Professor Antônio José Pacheco Leão demonstrates cleft grafting in Portuguese. Compare original
-                  Portuguese excerpts side by side with literal and technical English interpretations, glossary
-                  terms, and conflicting observations across overlapping windows.
+                  Professor Antônio José Pacheco Leão demonstrates grafting in Portuguese with 24
+                  deictic moments (“aqui”, “ó”) requiring video. Compare original Portuguese side by side
+                  with literal and technical English interpretations and glossary terms.
                 </p>
                 <p class="act-meta">
                   Source: <strong>Nevinho</strong> · CC BY-SA 3.0 · Side-by-side <span class="mono">pt-BR</span> ↔ <span class="mono">en</span>
@@ -75,6 +130,7 @@ export function renderHome(root: HTMLElement): void {
               </div>
               <div class="act-actions">
                 <a class="btn btn-copper" href="/explore/enxertia-p1-full-segmented-v2/">Explore Grafting</a>
+                <a class="btn" href="/explore/enxertia-p1-full-segmented-v2/?tab=tacit">Beyond Transcript</a>
               </div>
             </article>
 
@@ -83,9 +139,9 @@ export function renderHome(root: HTMLElement): void {
                 <p class="eyebrow">Act III · Across Experience Levels</p>
                 <h3>Hexagonal Origami Box</h3>
                 <p>
-                  A two-part English demonstration assembled into one shared procedure. Practice with
-                  synced clips, or unlock optional owner-gated Gemini Live camera coaching (real novice
-                  outcome testing in progress).
+                  A 44-step Part 1 coaching sequence grounded in Slashme’s demonstration. Practice freely
+                  with synced video clips, or sign in with Google to try interactive Gemini Live camera
+                  coaching (real novice outcome testing remains in progress).
                 </p>
                 <p class="act-meta">
                   Source: <strong>Slashme</strong> · CC BY-SA 3.0 · Multi-video (<span class="mono">Part 1 + Part 2</span>)
@@ -100,7 +156,7 @@ export function renderHome(root: HTMLElement): void {
         </div>
       </section>
 
-      <section class="section section-band" aria-labelledby="epistemic-heading">
+      <section class="section" aria-labelledby="epistemic-heading">
         <div class="container">
           <p class="eyebrow">How to Read KnowRelay</p>
           <h2 id="epistemic-heading">Four plain-language labels keep every claim honest</h2>

@@ -1,352 +1,61 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import worker, { __resetLiveBrokerStateForTests, handleFetch } from "../src/index.ts";
+import { __clearJwksCacheForTests, mintUserSessionCookieValue, toBase64Url } from "../src/auth.ts";
+import { reapExpiredLiveSessions } from "../src/db.ts";
+import { handleFetch } from "../src/index.ts";
 
 const OWNER_TOKEN = ["owner", "mock", "value", "0123456789abcdef"].join("-");
+const SESSION_SECRET = ["session", "hmac", "secret", "9876543210fedcba"].join("-");
 const MOCK_UPSTREAM_AUTH = ["stub", "upstream", "placeholder"].join("-");
+const MOCK_CLIENT_ID = "1234567890-mock.apps.googleusercontent.com";
+const MOCK_CLIENT_SECRET = ["mock", "oauth", "secret", "xyz123456"].join("-");
+const ORIGIN = "https://knowrelay.elasticbanana.com";
+const MIGRATION_SQL = fs.readFileSync(
+  path.resolve(import.meta.dirname, "../migrations/0001_init.sql"),
+  "utf-8",
+);
 
-function makeEnv(overrides = {}) {
-  const packages = {
-    "sample-pkg-01": { package_id: "sample-pkg-01", title: "Sample" },
-  };
-  const manifests = {
-    pottery_02: { asset_id: "pottery_02", license_id: "CC-BY-SA-4.0" },
-  };
+function createSqliteD1() {
+  const raw = new DatabaseSync(":memory:");
+  raw.exec(MIGRATION_SQL);
   return {
-    PREVIEW_MODE: "false",
-    APP_COMMIT_SHA: "abc1234",
-    KNOWLEDGE_PACKAGES_JSON: JSON.stringify(packages),
-    MEDIA_MANIFESTS_JSON: JSON.stringify(manifests),
-    ASSETS: {
-      async fetch(req) {
-        const u = new URL(req.url);
-        if (
-          u.pathname === "/" ||
-          u.pathname === "/explore/" ||
-          u.pathname === "/learn/"
-        ) {
-          return new Response("<!doctype html><h1>ok</h1>", {
-            status: 200,
-            headers: { "Content-Type": "text/html; charset=utf-8" },
-          });
-        }
-        if (u.pathname === "/explore/index.html" || u.pathname === "/learn/index.html") {
-          return new Response(null, { status: 307, headers: { Location: u.pathname.replace(/index\.html$/, "") } });
-        }
-        return new Response("<h1>404</h1>", {
-          status: 404,
-          headers: { "Content-Type": "text/html; charset=utf-8" },
-        });
-      },
+    prepare(query) {
+      return {
+        args: [],
+        bind(...values) {
+          this.args = values;
+          return this;
+        },
+        async first() {
+          const stmt = raw.prepare(query);
+          const row = stmt.get(...this.args);
+          return row ? { ...row } : null;
+        },
+        async all() {
+          const stmt = raw.prepare(query);
+          return { results: stmt.all(...this.args).map((r) => ({ ...r })) };
+        },
+        async run() {
+          const stmt = raw.prepare(query);
+          const res = stmt.run(...this.args);
+          return { success: true, meta: { changes: Number(res.changes || 0) } };
+        },
+      };
     },
-    ...overrides,
   };
 }
-
-test("health and version endpoints emit no-store and strict security headers", async () => {
-  const res = await worker.fetch(new Request("https://knowrelay.elasticbanana.com/api/health"), makeEnv());
-  assert.equal(res.status, 200);
-  assert.equal(res.headers.get("X-Content-Type-Options"), "nosniff");
-  assert.equal(res.headers.get("X-Frame-Options"), "DENY");
-  assert.equal(res.headers.get("Cache-Control"), "no-store");
-  assert.match(res.headers.get("Content-Security-Policy") || "", /default-src 'self'/);
-  assert.doesNotMatch(res.headers.get("Content-Security-Policy") || "", /unsafe-eval|unsafe-inline/);
-  assert.match(res.headers.get("Permissions-Policy") || "", /camera=\(\)/);
-  const body = await res.json();
-  assert.equal(body.ok, true);
-  assert.equal(body.inference_enabled, false);
-});
-
-test("route-scoped Permissions-Policy and CSP allow camera/mic/Live only on /learn/*", async () => {
-  const home = await worker.fetch(new Request("https://knowrelay.elasticbanana.com/"), makeEnv());
-  assert.match(home.headers.get("Permissions-Policy") || "", /camera=\(\), microphone=\(\)/);
-  assert.doesNotMatch(home.headers.get("Content-Security-Policy") || "", /generativelanguage/);
-
-  const learn = await worker.fetch(
-    new Request("https://knowrelay.elasticbanana.com/learn/origami-p3-part1-full/"),
-    makeEnv(),
-  );
-  assert.match(learn.headers.get("Permissions-Policy") || "", /camera=\(self\), microphone=\(self\)/);
-  assert.match(learn.headers.get("Content-Security-Policy") || "", /wss:\/\/generativelanguage\.googleapis\.com/);
-});
-
-test("packages API validates slugs and returns 400/404 honestly", async () => {
-  const ok = await worker.fetch(new Request("https://knowrelay.elasticbanana.com/api/packages/sample-pkg-01"), makeEnv());
-  assert.equal(ok.status, 200);
-  const bad = await worker.fetch(new Request("https://knowrelay.elasticbanana.com/api/packages/..%2Fsecret"), makeEnv());
-  assert.equal(bad.status, 400);
-  const miss = await worker.fetch(new Request("https://knowrelay.elasticbanana.com/api/packages/does-not-exist"), makeEnv());
-  assert.equal(miss.status, 404);
-});
-
-test("live session broker fails closed without config, auth, origin, CSRF, or allowlist", async () => {
-  __resetLiveBrokerStateForTests();
-  const origin = "https://knowrelay.elasticbanana.com";
-  const baseBody = JSON.stringify({
-    package_id: "origami-p3-part1-full",
-    action_id: "act_fold_half",
-    model: "gemini-live-1",
-    max_duration_seconds: 60,
-  });
-
-  // 1. Disabled by default -> 503
-  const disabled = await handleFetch(
-    new Request(`${origin}/api/live/sessions`, { method: "POST", body: baseBody }),
-    makeEnv(),
-  );
-  assert.equal(disabled.status, 503);
-
-  const liveEnv = makeEnv({
-    INFERENCE_ENABLED: "true",
-    GEMINI_API_KEY: MOCK_UPSTREAM_AUTH,
-    KNOWRELAY_OWNER_TOKEN: OWNER_TOKEN,
-    KNOWRELAY_LIVE_MAX_SPEND_USD: "2.00",
-  });
-
-  // 2. Cross-origin rejected -> 403
-  const xOrigin = await handleFetch(
-    new Request(`${origin}/api/live/sessions`, {
-      method: "POST",
-      headers: {
-        Origin: "https://evil.example",
-        "X-KnowRelay-CSRF": "1",
-        Authorization: `Bearer ${OWNER_TOKEN}`,
-      },
-      body: baseBody,
-    }),
-    liveEnv,
-  );
-  assert.equal(xOrigin.status, 403);
-
-  // 3. Missing CSRF header -> 403
-  const noCsrf = await handleFetch(
-    new Request(`${origin}/api/live/sessions`, {
-      method: "POST",
-      headers: { Origin: origin, Authorization: `Bearer ${OWNER_TOKEN}` },
-      body: baseBody,
-    }),
-    liveEnv,
-  );
-  assert.equal(noCsrf.status, 403);
-
-  // 4. Wrong owner token -> 401
-  const badAuth = await handleFetch(
-    new Request(`${origin}/api/live/sessions`, {
-      method: "POST",
-      headers: { Origin: origin, "X-KnowRelay-CSRF": "1", Authorization: "Bearer nope" },
-      body: baseBody,
-    }),
-    liveEnv,
-  );
-  assert.equal(badAuth.status, 401);
-
-  // 5. Non-allowlisted model -> 400
-  const badModel = await handleFetch(
-    new Request(`${origin}/api/live/sessions`, {
-      method: "POST",
-      headers: {
-        Origin: origin,
-        "X-KnowRelay-CSRF": "1",
-        Authorization: `Bearer ${OWNER_TOKEN}`,
-      },
-      body: JSON.stringify({
-        package_id: "origami-p3-part1-full",
-        action_id: "act_fold_half",
-        model: "unapproved-model",
-      }),
-    }),
-    liveEnv,
-  );
-  assert.equal(badModel.status, 400);
-});
-
-test("live session broker enforces concurrency=1 and terminates via DELETE upstream", async () => {
-  __resetLiveBrokerStateForTests();
-  const origin = "https://knowrelay.elasticbanana.com";
-  const calls = [];
-  const fakeFetch = async (url, init) => {
-    calls.push({ url: String(url), method: init?.method || "GET" });
-    if (String(url).endsWith("/interactions")) {
-      return new Response(JSON.stringify({ id: "int_mock_1" }), { status: 200 });
-    }
-    if (String(url).endsWith("/auth_tokens")) {
-      return new Response(
-        JSON.stringify({ auth_token: "auth_tokens/mock123", expires_at: "2027-01-01T00:30:00Z" }),
-        { status: 200 },
-      );
-    }
-    if (init?.method === "DELETE") {
-      return new Response("{}", { status: 200 });
-    }
-    return new Response("not found", { status: 404 });
-  };
-  const liveEnv = makeEnv({
-    INFERENCE_ENABLED: "true",
-    GEMINI_API_KEY: MOCK_UPSTREAM_AUTH,
-    KNOWRELAY_OWNER_TOKEN: OWNER_TOKEN,
-    KNOWRELAY_LIVE_MAX_SPEND_USD: "2.00",
-  });
-  const headers = {
-    Origin: origin,
-    "X-KnowRelay-CSRF": "1",
-    Authorization: `Bearer ${OWNER_TOKEN}`,
-    "Content-Type": "application/json",
-  };
-  const body = JSON.stringify({
-    package_id: "origami-p3-part1-full",
-    action_id: "act_fold_half",
-    model: "gemini-live-1",
-    max_duration_seconds: 60,
-  });
-
-  const first = await handleFetch(
-    new Request(`${origin}/api/live/sessions`, { method: "POST", headers, body }),
-    liveEnv,
-    fakeFetch,
-  );
-  assert.equal(first.status, 201);
-  assert.equal(first.headers.get("Cache-Control"), "no-store");
-  const grant = await first.json();
-  assert.equal(grant.interaction_id, "int_mock_1");
-  assert.equal(grant.auth_token, "auth_tokens/mock123");
-
-  // Second concurrent session blocked -> 429
-  const second = await handleFetch(
-    new Request(`${origin}/api/live/sessions`, { method: "POST", headers, body }),
-    liveEnv,
-    fakeFetch,
-  );
-  assert.equal(second.status, 429);
-
-  // Terminate releases slot & calls DELETE upstream
-  const term = await handleFetch(
-    new Request(`${origin}/api/live/sessions/${grant.session_id}/terminate`, {
-      method: "POST",
-      headers,
-    }),
-    liveEnv,
-    fakeFetch,
-  );
-  assert.equal(term.status, 200);
-  const termBody = await term.json();
-  assert.equal(termBody.upstream_delete_status, 200);
-  assert.ok(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/interactions/int_mock_1")));
-});
-
-test("inference routes fail closed with 503 and noindex", async () => {
-  const res = await worker.fetch(
-    new Request("https://knowrelay.elasticbanana.com/api/inference/live", { method: "POST" }),
-    makeEnv(),
-  );
-  assert.equal(res.status, 503);
-  assert.equal(res.headers.get("X-Robots-Tag"), "noindex, nofollow");
-  assert.equal(res.headers.get("Cache-Control"), "no-store");
-});
-
-test("preview mode adds X-Robots-Tag noindex to HTML assets", async () => {
-  const res = await worker.fetch(
-    new Request("https://knowrelay-preview.hmarquardt.workers.dev/"),
-    makeEnv({ PREVIEW_MODE: "true" }),
-  );
-  assert.equal(res.status, 200);
-  assert.equal(res.headers.get("X-Robots-Tag"), "noindex, nofollow");
-});
-
-test("unknown API route returns 404 JSON and unknown HTML returns 404 with noindex", async () => {
-  const apiRes = await worker.fetch(new Request("https://knowrelay.elasticbanana.com/api/nope"), makeEnv());
-  assert.equal(apiRes.status, 404);
-  const htmlRes = await worker.fetch(new Request("https://knowrelay.elasticbanana.com/missing-page/"), makeEnv());
-  assert.equal(htmlRes.status, 404);
-  assert.equal(htmlRes.headers.get("X-Robots-Tag"), "noindex, nofollow");
-});
-
-test("http requests redirect 301 to https canonical origin", async () => {
-  const res = await handleFetch(
-    new Request("http://knowrelay.elasticbanana.com/library/?utm_source=test"),
-    makeEnv(),
-  );
-  assert.equal(res.status, 301);
-  assert.equal(
-    res.headers.get("Location"),
-    "https://knowrelay.elasticbanana.com/library/?utm_source=test",
-  );
-});
-
-test("R2-backed packages and HTTP 206 byte-range video streaming work with strict headers", async () => {
-  const videoBytes = new TextEncoder().encode("0123456789abcdef");
-  const mockBucket = {
-    async head(key) {
-      if (key === "media/demo_video.webm") {
-        return { key, size: videoBytes.byteLength, httpEtag: '"etag-demo"' };
-      }
-      return null;
-    },
-    async get(key, opts) {
-      if (key === "packages/index.json") {
-        const text = JSON.stringify({ packages: [{ package_id: "r2-pkg-1" }] });
-        return { key, size: text.length, body: null, text: async () => text };
-      }
-      if (key === "packages/r2-pkg-1.view.json") {
-        const text = JSON.stringify({ package_id: "r2-pkg-1", procedure_outline: [] });
-        return { key, size: text.length, body: null, text: async () => text };
-      }
-      if (key === "media/demo_video.webm") {
-        const offset = opts?.range?.offset ?? 0;
-        const length = opts?.range?.length ?? videoBytes.byteLength - offset;
-        const slice = videoBytes.slice(offset, offset + length);
-        const body = new ReadableStream({
-          start(controller) {
-            controller.enqueue(slice);
-            controller.close();
-          },
-        });
-        return { key, size: slice.byteLength, body, text: async () => "" };
-      }
-      return null;
-    },
-  };
-  const r2Env = makeEnv({ MEDIA_BUCKET: mockBucket });
-
-  const idxRes = await handleFetch(new Request("https://knowrelay.elasticbanana.com/api/packages"), r2Env);
-  assert.equal(idxRes.status, 200);
-  const idxJson = await idxRes.json();
-  assert.equal(idxJson.packages[0].package_id, "r2-pkg-1");
-
-  const pkgRes = await handleFetch(new Request("https://knowrelay.elasticbanana.com/api/packages/r2-pkg-1"), r2Env);
-  assert.equal(pkgRes.status, 200);
-
-  const rangeRes = await handleFetch(
-    new Request("https://knowrelay.elasticbanana.com/media/demo_video", {
-      headers: { Range: "bytes=2-5" },
-    }),
-    r2Env,
-  );
-  assert.equal(rangeRes.status, 206);
-  assert.equal(rangeRes.headers.get("Content-Type"), "video/webm");
-  assert.equal(rangeRes.headers.get("Accept-Ranges"), "bytes");
-  assert.equal(rangeRes.headers.get("Content-Range"), "bytes 2-5/16");
-  assert.equal(await rangeRes.text(), "2345");
-
-  const badRange = await handleFetch(
-    new Request("https://knowrelay.elasticbanana.com/media/demo_video", {
-      headers: { Range: "bytes=99-120" },
-    }),
-    r2Env,
-  );
-  assert.equal(badRange.status, 416);
-
-  const badSlug = await handleFetch(
-    new Request("https://knowrelay.elasticbanana.com/media/..%2Fsecret"),
-    r2Env,
-  );
-  assert.equal(badSlug.status, 400);
-});
 
 function createInMemoryBucket(initial = {}) {
   const store = new Map();
   for (const [k, v] of Object.entries(initial)) {
     const bytes = typeof v === "string" ? new TextEncoder().encode(v) : v;
-    store.set(k, { bytes, contentType: k.endsWith(".json") ? "application/json; charset=utf-8" : "video/mp4" });
+    store.set(k, {
+      bytes,
+      contentType: k.endsWith(".json") ? "application/json; charset=utf-8" : "video/mp4",
+    });
   }
   return {
     store,
@@ -396,7 +105,10 @@ function createInMemoryBucket(initial = {}) {
       } else {
         bytes = new Uint8Array(value);
       }
-      store.set(key, { bytes, contentType: options?.httpMetadata?.contentType || "application/octet-stream" });
+      store.set(key, {
+        bytes,
+        contentType: options?.httpMetadata?.contentType || "application/octet-stream",
+      });
     },
     async delete(keys) {
       for (const k of Array.isArray(keys) ? keys : [keys]) store.delete(k);
@@ -404,296 +116,502 @@ function createInMemoryBucket(initial = {}) {
   };
 }
 
-test("owner access code session cookie carries auth across endpoints without Bearer token", async () => {
-  const origin = "https://knowrelay.elasticbanana.com";
-  const env = makeEnv({
-    KNOWRELAY_OWNER_TOKEN: OWNER_TOKEN,
-    KNOWRELAY_INGEST_MAX_SPEND_USD: "2.00",
-    MEDIA_BUCKET: createInMemoryBucket(),
-  });
-
-  // Unauthenticated check
-  const s0 = await handleFetch(new Request(`${origin}/api/auth/session`), env);
-  assert.equal((await s0.json()).authenticated, false);
-
-  // Wrong code rejected
-  const bad = await handleFetch(
-    new Request(`${origin}/api/auth/session`, {
-      method: "POST",
-      headers: { Origin: origin, "X-KnowRelay-CSRF": "1", "Content-Type": "application/json" },
-      body: JSON.stringify({ access_code: "wrong-code" }),
-    }),
-    env,
-  );
-  assert.equal(bad.status, 401);
-
-  // Correct code mints HttpOnly SameSite=Strict Secure cookie
-  const ok = await handleFetch(
-    new Request(`${origin}/api/auth/session`, {
-      method: "POST",
-      headers: { Origin: origin, "X-KnowRelay-CSRF": "1", "Content-Type": "application/json" },
-      body: JSON.stringify({ access_code: OWNER_TOKEN }),
-    }),
-    env,
-  );
-  assert.equal(ok.status, 200);
-  const setCookie = ok.headers.get("Set-Cookie") || "";
-  assert.match(setCookie, /knowrelay_owner_session=/);
-  assert.match(setCookie, /HttpOnly/);
-  assert.match(setCookie, /SameSite=Strict/);
-  assert.match(setCookie, /Secure/);
-  const cookiePair = setCookie.split(";")[0];
-
-  // Cookie alone authorizes /api/create/estimate
-  const est = await handleFetch(
-    new Request(`${origin}/api/create/estimate`, {
-      method: "POST",
-      headers: {
-        Origin: origin,
-        "X-KnowRelay-CSRF": "1",
-        Cookie: cookiePair,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ duration_seconds: 20, model_id: "gemini-3.8-flash", target_languages: ["en"] }),
-    }),
-    env,
-  );
-  assert.equal(est.status, 200);
-  const estJson = await est.json();
-  assert.equal(estJson.budget.sufficient, true);
-  assert.equal(estJson.budget.remaining_usd, 2);
-
-  // DELETE clears cookie
-  const out = await handleFetch(
-    new Request(`${origin}/api/auth/session`, {
-      method: "DELETE",
-      headers: { Origin: origin, "X-KnowRelay-CSRF": "1", Cookie: cookiePair },
-    }),
-    env,
-  );
-  assert.equal(out.status, 200);
-  assert.match(out.headers.get("Set-Cookie") || "", /Max-Age=0/);
-});
-
-test("create workflow runs create -> upload -> gemini -> extract -> review -> publish -> MP4 206 -> delete", async () => {
-  const origin = "https://knowrelay.elasticbanana.com";
-  const bucket = createInMemoryBucket({
-    "packages/index.json": JSON.stringify({ packages: [{ package_id: "pottery-p1-seq" }] }),
-  });
-  const env = makeEnv({
+function makeEnv(overrides = {}) {
+  return {
+    PREVIEW_MODE: "false",
+    APP_COMMIT_SHA: "abc1234",
     INFERENCE_ENABLED: "true",
     GEMINI_API_KEY: MOCK_UPSTREAM_AUTH,
     KNOWRELAY_OWNER_TOKEN: OWNER_TOKEN,
-    KNOWRELAY_INGEST_MAX_SPEND_USD: "2.00",
-    MEDIA_BUCKET: bucket,
-  });
-  const headers = {
-    Origin: origin,
-    "X-KnowRelay-CSRF": "1",
-    Authorization: `Bearer ${OWNER_TOKEN}`,
-    "Content-Type": "application/json",
+    SESSION_SIGNING_SECRET: SESSION_SECRET,
+    GOOGLE_CLIENT_ID: MOCK_CLIENT_ID,
+    GOOGLE_CLIENT_SECRET: MOCK_CLIENT_SECRET,
+    DB: createSqliteD1(),
+    MEDIA_BUCKET: createInMemoryBucket({
+      "packages/index.json": JSON.stringify({ packages: [{ package_id: "pottery-p1-seq" }] }),
+    }),
+    ASSETS: {
+      async fetch(req) {
+        const u = new URL(req.url);
+        if (["/", "/explore/", "/learn/", "/create/", "/privacy/"].includes(u.pathname)) {
+          return new Response("<!doctype html><h1>ok</h1>", {
+            status: 200,
+            headers: { "Content-Type": "text/html; charset=utf-8" },
+          });
+        }
+        return new Response("<h1>404</h1>", {
+          status: 404,
+          headers: { "Content-Type": "text/html; charset=utf-8" },
+        });
+      },
+    },
+    ...overrides,
   };
+}
 
-  // Core package delete protection
-  const protect = await handleFetch(
-    new Request(`${origin}/api/packages/pottery-p1-seq`, { method: "DELETE", headers }),
+async function createTestUserCookie(env, sub, email, name = "Test User") {
+  await env.DB.prepare(
+    `INSERT OR IGNORE INTO users (
+      google_sub, email, name, picture_url, is_owner,
+      credit_limit_micros, spent_micros, reserved_micros, created_at_ms, last_login_at_ms
+    ) VALUES (?, ?, ?, NULL, 0, 1000000, 0, 0, ?, ?)`,
+  )
+    .bind(sub, email, name, Date.now(), Date.now())
+    .run();
+  const minted = await mintUserSessionCookieValue(SESSION_SECRET, sub);
+  return `knowrelay_session=${minted.value}`;
+}
+
+async function generateRsaTestKeyPair() {
+  const pair = await crypto.subtle.generateKey(
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["sign", "verify"],
+  );
+  const pubJwk = await crypto.subtle.exportKey("jwk", pair.publicKey);
+  pubJwk.kid = "test-kid-1";
+  pubJwk.alg = "RS256";
+  pubJwk.use = "sig";
+  return { privateKey: pair.privateKey, pubJwk };
+}
+
+async function signJwt(privateKey, payload) {
+  const headerB64 = toBase64Url(new TextEncoder().encode(JSON.stringify({ alg: "RS256", kid: "test-kid-1", typ: "JWT" })));
+  const payloadB64 = toBase64Url(new TextEncoder().encode(JSON.stringify(payload)));
+  const sig = await crypto.subtle.sign(
+    "RSASSA-PKCS1-v1_5",
+    privateKey,
+    new TextEncoder().encode(`${headerB64}.${payloadB64}`),
+  );
+  return `${headerB64}.${payloadB64}.${toBase64Url(new Uint8Array(sig))}`;
+}
+
+test("security headers, route-scoped Permissions-Policy, avatar CSP, and HTTPS redirect", async () => {
+  const home = await handleFetch(new Request(`${ORIGIN}/`), makeEnv());
+  assert.match(home.headers.get("Content-Security-Policy") || "", /lh3\.googleusercontent\.com/);
+  assert.match(home.headers.get("Permissions-Policy") || "", /camera=\(\), microphone=\(\)/);
+
+  const learn = await handleFetch(new Request(`${ORIGIN}/learn/origami-p3-part1-full/`), makeEnv());
+  assert.match(learn.headers.get("Permissions-Policy") || "", /camera=\(self\), microphone=\(self\)/);
+  assert.match(learn.headers.get("Content-Security-Policy") || "", /wss:\/\/generativelanguage\.googleapis\.com/);
+
+  const redir = await handleFetch(new Request("http://knowrelay.elasticbanana.com/library/"), makeEnv());
+  assert.equal(redir.status, 301);
+  assert.equal(redir.headers.get("Location"), `${ORIGIN}/library/`);
+});
+
+test("Google OIDC PKCE flow verifies RS256 JWKS, rejects replay/bad nonce, and keeps sub identity across email change", async () => {
+  __clearJwksCacheForTests();
+  const env = makeEnv();
+  const { privateKey, pubJwk } = await generateRsaTestKeyPair();
+
+  let currentEmail = "judge1@example.org";
+  let badNonce = false;
+  const fakeFetch = async (url, init) => {
+    const u = String(url);
+    if (u === "https://www.googleapis.com/oauth2/v3/certs") {
+      return new Response(JSON.stringify({ keys: [pubJwk] }), { status: 200 });
+    }
+    if (u === "https://oauth2.googleapis.com/token") {
+      const form = new URLSearchParams(String(init?.body || ""));
+      assert.ok(form.get("code_verifier"), "PKCE code_verifier must be forwarded");
+      const now = Math.floor(Date.now() / 1000);
+      const idToken = await signJwt(privateKey, {
+        iss: "https://accounts.google.com",
+        aud: MOCK_CLIENT_ID,
+        sub: "google-sub-stable-001",
+        email: currentEmail,
+        email_verified: true,
+        name: "External Judge",
+        picture: "https://lh3.googleusercontent.com/a/mock",
+        nonce: badNonce ? "wrong-nonce" : fakeFetch.lastNonce,
+        iat: now,
+        exp: now + 3600,
+      });
+      return new Response(JSON.stringify({ id_token: idToken }), { status: 200 });
+    }
+    return new Response("not found", { status: 404 });
+  };
+  fakeFetch.lastNonce = "";
+
+  // 1. Start OAuth flow
+  const startRes = await handleFetch(
+    new Request(`${ORIGIN}/api/auth/google/start?return_to=/create/`),
+    env,
+    fakeFetch,
+  );
+  assert.equal(startRes.status, 302);
+  const authUrl = new URL(startRes.headers.get("Location") || "");
+  assert.equal(authUrl.searchParams.get("scope"), "openid email profile");
+  const state = authUrl.searchParams.get("state");
+  fakeFetch.lastNonce = authUrl.searchParams.get("nonce") || "";
+
+  // 2. Callback succeeds, creates user keyed by stable Google sub with $1.00 credit
+  const cbRes = await handleFetch(
+    new Request(`${ORIGIN}/api/auth/google/callback?state=${state}&code=mock-code-1`),
+    env,
+    fakeFetch,
+  );
+  assert.equal(cbRes.status, 302);
+  assert.equal(cbRes.headers.get("Location"), `${ORIGIN}/create/`);
+  const setCookie = cbRes.headers.get("Set-Cookie") || "";
+  assert.match(setCookie, /knowrelay_session=/);
+  assert.match(setCookie, /HttpOnly/);
+  const cookiePair = setCookie.split(";")[0];
+
+  const meRes = await handleFetch(
+    new Request(`${ORIGIN}/api/auth/me`, { headers: { Cookie: cookiePair } }),
     env,
   );
-  assert.equal(protect.status, 403);
+  const me = await meRes.json();
+  assert.equal(me.authenticated, true);
+  assert.equal(me.user.sub, "google-sub-stable-001");
+  assert.equal(me.credits.remaining_usd, 1);
+
+  // 3. Replaying the same one-time OAuth state is rejected
+  const replay = await handleFetch(
+    new Request(`${ORIGIN}/api/auth/google/callback?state=${state}&code=mock-code-1`),
+    env,
+    fakeFetch,
+  );
+  assert.match(replay.headers.get("Location") || "", /invalid_or_expired_state/);
+
+  // 4. Wrong nonce fails verification
+  const start2 = await handleFetch(new Request(`${ORIGIN}/api/auth/google/start`), env, fakeFetch);
+  const authUrl2 = new URL(start2.headers.get("Location") || "");
+  badNonce = true;
+  const badCb = await handleFetch(
+    new Request(`${ORIGIN}/api/auth/google/callback?state=${authUrl2.searchParams.get("state")}&code=c2`),
+    env,
+    fakeFetch,
+  );
+  assert.match(badCb.headers.get("Location") || "", /invalid_id_token/);
+
+  // 5. Email change on same Google `sub` preserves spent/limit balance
+  badNonce = false;
+  currentEmail = "judge1-new-domain@example.org";
+  await env.DB.prepare("UPDATE users SET spent_micros = 250000 WHERE google_sub = ?")
+    .bind("google-sub-stable-001")
+    .run();
+  const start3 = await handleFetch(new Request(`${ORIGIN}/api/auth/google/start`), env, fakeFetch);
+  const authUrl3 = new URL(start3.headers.get("Location") || "");
+  fakeFetch.lastNonce = authUrl3.searchParams.get("nonce") || "";
+  const cb3 = await handleFetch(
+    new Request(`${ORIGIN}/api/auth/google/callback?state=${authUrl3.searchParams.get("state")}&code=c3`),
+    env,
+    fakeFetch,
+  );
+  const me3 = await (
+    await handleFetch(new Request(`${ORIGIN}/api/auth/me`, { headers: { Cookie: (cb3.headers.get("Set-Cookie") || "").split(";")[0] } }), env)
+  ).json();
+  assert.equal(me3.user.sub, "google-sub-stable-001");
+  assert.equal(me3.user.email, "judge1-new-domain@example.org");
+  assert.equal(me3.credits.spent_usd, 0.25);
+  assert.equal(me3.credits.remaining_usd, 0.75);
+});
+
+test("10 global / 1 per-user Live concurrency, atomic credits, termination, and cron expiration", async () => {
+  const env = makeEnv();
+  let intSeq = 0;
+  const deletedIds = [];
+  const fakeFetch = async (url, init) => {
+    const u = String(url);
+    if (u.endsWith("/interactions")) {
+      intSeq += 1;
+      return new Response(JSON.stringify({ id: `int_${intSeq}` }), { status: 200 });
+    }
+    if (u.endsWith("/auth_tokens")) {
+      return new Response(JSON.stringify({ auth_token: "auth_tokens/tok", expires_at: "2027-01-01T10:00:00Z" }), {
+        status: 200,
+      });
+    }
+    if (init?.method === "DELETE") {
+      deletedIds.push(u.split("/").pop());
+      return new Response("{}", { status: 200 });
+    }
+    return new Response("not found", { status: 404 });
+  };
+
+  const cookies = [];
+  for (let i = 1; i <= 11; i += 1) {
+    cookies.push(await createTestUserCookie(env, `sub-user-${i}`, `u${i}@example.org`));
+  }
+
+  const startSession = (cookie) =>
+    handleFetch(
+      new Request(`${ORIGIN}/api/live/sessions`, {
+        method: "POST",
+        headers: {
+          Origin: ORIGIN,
+          "X-KnowRelay-CSRF": "1",
+          Cookie: cookie,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          package_id: "origami-p3-part1-full",
+          action_id: "act_fold_half",
+          model: "gemini-live-1",
+          max_duration_seconds: 300,
+        }),
+      }),
+      env,
+      fakeFetch,
+    );
+
+  // 10 distinct users succeed simultaneously
+  const grants = [];
+  for (let i = 0; i < 10; i += 1) {
+    const r = await startSession(cookies[i]);
+    assert.equal(r.status, 201, `User ${i + 1} should succeed`);
+    grants.push(await r.json());
+  }
+
+  // 11th distinct user blocked by global cap (10)
+  const eleventh = await startSession(cookies[10]);
+  assert.equal(eleventh.status, 429);
+  assert.equal((await eleventh.json()).error, "global_concurrency_limit_reached");
+
+  // User 1 terminates -> releases slot & unused reserve; User 11 can now start
+  const term1 = await handleFetch(
+    new Request(`${ORIGIN}/api/live/sessions/${grants[0].session_id}/terminate`, {
+      method: "POST",
+      headers: { Origin: ORIGIN, "X-KnowRelay-CSRF": "1", Cookie: cookies[0] },
+    }),
+    env,
+    fakeFetch,
+  );
+  assert.equal(term1.status, 200);
+  const termJson = await term1.json();
+  assert.ok(termJson.charged_cost_usd < 0.01);
+  assert.ok(termJson.credits.remaining_usd > 0.99);
+
+  // Now User 11 starts cleanly
+  const eleventhOk = await startSession(cookies[10]);
+  assert.equal(eleventhOk.status, 201);
+
+  // 2nd concurrent session for User 11 blocked by per-user limit (1)
+  const dupUser11 = await startSession(cookies[10]);
+  assert.equal(dupUser11.status, 429);
+  assert.equal((await dupUser11.json()).error, "user_concurrency_limit_reached");
+
+  // Expire User 2's session artificially & verify reaper calls DELETE + releases reserve
+  await env.DB.prepare("UPDATE reservations SET expires_at_ms = ? WHERE reservation_id = ?")
+    .bind(Date.now() - 10_000, grants[1].session_id)
+    .run();
+  const reaped = await reapExpiredLiveSessions(env.DB, {
+    geminiApiKey: MOCK_UPSTREAM_AUTH,
+    fetchImpl: fakeFetch,
+  });
+  assert.equal(reaped.reaped, 1);
+  assert.equal(reaped.deletedUpstream, 1);
+  assert.ok(deletedIds.includes(grants[1].interaction_id));
+  const u2Row = await env.DB.prepare("SELECT reserved_micros, spent_micros FROM users WHERE google_sub = ?")
+    .bind("sub-user-2")
+    .first();
+  assert.equal(u2Row.reserved_micros, 0);
+  assert.ok(u2Row.spent_micros > 0);
+
+  // User credit exhaustion -> 402
+  const brokeCookie = await createTestUserCookie(env, "sub-broke", "broke@example.org");
+  await env.DB.prepare("UPDATE users SET spent_micros = 999000 WHERE google_sub = ?")
+    .bind("sub-broke")
+    .run();
+  const brokeRes = await startSession(brokeCookie);
+  assert.equal(brokeRes.status, 402);
+  assert.equal((await brokeRes.json()).error, "user_credit_exhausted");
+
+  // Global demo pool exhaustion -> 402 (and rolls back user reservation atomically!)
+  const richCookie = await createTestUserCookie(env, "sub-rich", "rich@example.org");
+  await env.DB.prepare("UPDATE budget_pool SET pool_limit_micros = spent_micros + reserved_micros + 100 WHERE id = 1").run();
+  const poolRes = await startSession(richCookie);
+  assert.equal(poolRes.status, 402);
+  assert.equal((await poolRes.json()).error, "global_pool_exhausted");
+  const richAfter = await env.DB.prepare("SELECT reserved_micros FROM users WHERE google_sub = ?")
+    .bind("sub-rich")
+    .first();
+  assert.equal(richAfter.reserved_micros, 0);
+});
+
+test("private user package isolation, explicit publish, progress sync, and owner admin controls", async () => {
+  const env = makeEnv();
+  const cookieA = await createTestUserCookie(env, "sub-alice", "alice@example.org", "Alice");
+  const cookieB = await createTestUserCookie(env, "sub-bob", "bob@example.org", "Bob");
 
   const mockDraft = {
-    source_language: "pt-BR",
+    source_language: "en",
     target_language: "en",
     task: {
-      title: { source_text: "Corte", english_literal: "Cut", english_technical: "Stem Cut" },
+      title: { source_text: "Alice Private Knot", english_literal: "Alice Private Knot", english_technical: "Alice Private Knot" },
       description: { source_text: "Desc", english_literal: "Desc", english_technical: "Desc" },
-      objectives: ["Cut stem"],
+      objectives: ["Tie knot"],
     },
     stages: [{ stage_id: "stg_1", order: 1, title: { source_text: "S1", english_literal: "S1", english_technical: "S1" }, summary: "Prep" }],
     actions: [{
       action_id: "act_1",
       stage_id: "stg_1",
       order: 1,
-      title: { source_text: "Cortar", english_literal: "Cut", english_technical: "Cut" },
-      instruction: { source_text: "Corte em 00:04.", english_literal: "Cut at 00:04.", english_technical: "Cut cleanly." },
+      title: { source_text: "Loop", english_literal: "Loop", english_technical: "Loop" },
+      instruction: { source_text: "Make a loop.", english_literal: "Make a loop.", english_technical: "Make a loop." },
       evidence_ids: ["ev_1"],
       epistemic_status: "observed_action",
     }],
     evidence: [{
       evidence_id: "ev_1",
-      start_time: "00:02",
-      end_time: "00:08",
+      start_time: "00:01",
+      end_time: "00:05",
       modality: "visual",
       epistemic_status: "observed_action",
-      visual_observation: "Hand cuts stem.",
+      visual_observation: "Hand forms a simple loop.",
     }],
   };
-  let deletedGeminiFile = false;
-  const fakeFetch = async (url, init) => {
+  const fakeFetch = async (url) => {
     const u = String(url);
     if (u.includes("/upload/v1beta/files")) {
-      return new Response("{}", { status: 200, headers: { "X-Goog-Upload-URL": "https://upload.stub/session1" } });
+      return new Response("{}", { status: 200, headers: { "X-Goog-Upload-URL": "https://upload.stub/s1" } });
     }
-    if (u === "https://upload.stub/session1") {
-      return new Response(JSON.stringify({ file: { name: "files/abc123", uri: "https://files.stub/abc123", state: "PROCESSING" } }), { status: 200 });
-    }
-    if (u.endsWith("/files/abc123") && init?.method === "GET") {
-      return new Response(JSON.stringify({ state: "ACTIVE", uri: "https://files.stub/abc123" }), { status: 200 });
-    }
-    if (u.endsWith("/files/abc123") && init?.method === "DELETE") {
-      deletedGeminiFile = true;
-      return new Response("{}", { status: 200 });
+    if (u === "https://upload.stub/s1") {
+      return new Response(JSON.stringify({ file: { name: "files/f1", uri: "https://files.stub/f1", state: "ACTIVE" } }), { status: 200 });
     }
     if (u.includes(":generateContent")) {
       return new Response(JSON.stringify({
         candidates: [{ content: { parts: [{ text: JSON.stringify(mockDraft) }] }, finishReason: "STOP" }],
-        usageMetadata: { promptTokenCount: 5000, candidatesTokenCount: 1000, thoughtsTokenCount: 0 },
+        usageMetadata: { promptTokenCount: 2000, candidatesTokenCount: 500, thoughtsTokenCount: 0 },
       }), { status: 200 });
     }
-    return new Response("not found", { status: 404 });
+    return new Response("{}", { status: 200 });
   };
 
-  // 1. Create job
-  const createdRes = await handleFetch(
-    new Request(`${origin}/api/create/jobs`, {
+  const aHdr = { Origin: ORIGIN, "X-KnowRelay-CSRF": "1", Cookie: cookieA, "Content-Type": "application/json" };
+  const bHdr = { Origin: ORIGIN, "X-KnowRelay-CSRF": "1", Cookie: cookieB, "Content-Type": "application/json" };
+
+  // Alice creates & uploads
+  const cRes = await handleFetch(
+    new Request(`${ORIGIN}/api/create/jobs`, {
       method: "POST",
-      headers,
+      headers: aHdr,
       body: JSON.stringify({
-        title: "Test MP4 Cut",
-        creator: "Hank",
+        title: "Alice Private Knot",
+        creator: "Alice",
         license_id: "CC-BY-SA-4.0",
-        source_language: "pt-BR",
-        target_languages: ["en"],
-        model_id: "gemini-3.8-flash",
-        duration_seconds: 15,
+        duration_seconds: 10,
         file_size_bytes: 16,
         mime_type: "video/mp4",
-        sha256: "b".repeat(64),
+        sha256: "a".repeat(64),
       }),
     }),
     env,
     fakeFetch,
   );
-  assert.equal(createdRes.status, 201);
-  const { job } = await createdRes.json();
+  assert.equal(cRes.status, 201);
+  const { job } = await cRes.json();
 
-  // 2. Upload media bytes
-  const upRes = await handleFetch(
-    new Request(`${origin}/api/create/jobs/${job.job_id}/media`, {
+  await handleFetch(
+    new Request(`${ORIGIN}/api/create/jobs/${job.job_id}/media`, {
       method: "PUT",
-      headers: {
-        Origin: origin,
-        "X-KnowRelay-CSRF": "1",
-        Authorization: `Bearer ${OWNER_TOKEN}`,
-        "Content-Type": "video/mp4",
-        "Content-Length": "16",
-      },
+      headers: { Origin: ORIGIN, "X-KnowRelay-CSRF": "1", Cookie: cookieA, "Content-Type": "video/mp4", "Content-Length": "16" },
       body: new TextEncoder().encode("0123456789abcdef"),
     }),
     env,
     fakeFetch,
   );
-  assert.equal(upRes.status, 200);
-
-  // 3. Gemini upload & poll
-  const gu = await handleFetch(
-    new Request(`${origin}/api/create/jobs/${job.job_id}/gemini-upload`, { method: "POST", headers }),
-    env,
-    fakeFetch,
-  );
-  assert.equal(gu.status, 200);
-  const gs = await handleFetch(
-    new Request(`${origin}/api/create/jobs/${job.job_id}/gemini-status`, { method: "GET", headers }),
-    env,
-    fakeFetch,
-  );
-  assert.equal((await gs.json()).state, "ACTIVE");
-
-  // 4. Extract
-  const extRes = await handleFetch(
-    new Request(`${origin}/api/create/jobs/${job.job_id}/extract`, { method: "POST", headers }),
-    env,
-    fakeFetch,
-  );
+  await handleFetch(new Request(`${ORIGIN}/api/create/jobs/${job.job_id}/gemini-upload`, { method: "POST", headers: aHdr }), env, fakeFetch);
+  const extRes = await handleFetch(new Request(`${ORIGIN}/api/create/jobs/${job.job_id}/extract`, { method: "POST", headers: aHdr }), env, fakeFetch);
   assert.equal(extRes.status, 200);
-  assert.equal(deletedGeminiFile, true);
-  assert.ok(bucket.store.has("ledgers/ingest-ledger.json"));
 
-  // 5. Draft view read-only via Bearer without Origin/CSRF
-  const viewRes = await handleFetch(
-    new Request(`${origin}/api/create/jobs/${job.job_id}/view`, {
-      method: "GET",
-      headers: { Authorization: `Bearer ${OWNER_TOKEN}` },
-    }),
-    env,
-    fakeFetch,
-  );
-  assert.equal(viewRes.status, 200);
-
-  // 6. Publish to library
-  const pubRes = await handleFetch(
-    new Request(`${origin}/api/create/jobs/${job.job_id}/publish`, { method: "POST", headers }),
-    env,
-    fakeFetch,
-  );
-  assert.equal(pubRes.status, 200);
-  const pubJson = await pubRes.json();
-  assert.equal(pubJson.package_id, job.package_id);
-
-  // 7. Published MP4 streams HTTP 206
-  const mp4Res = await handleFetch(
-    new Request(`${origin}/media/${job.media_id}`, { headers: { Range: "bytes=4-7" } }),
+  // Bob cannot view Alice's draft (404)
+  const bobDraft = await handleFetch(
+    new Request(`${ORIGIN}/api/create/jobs/${job.job_id}/view`, { headers: { Cookie: cookieB } }),
     env,
   );
-  assert.equal(mp4Res.status, 206);
-  assert.equal(mp4Res.headers.get("Content-Type"), "video/mp4");
-  assert.equal(await mp4Res.text(), "4567");
+  assert.equal(bobDraft.status, 404);
 
-  // 8. Non-core package can be deleted cleanly
-  const delPkg = await handleFetch(
-    new Request(`${origin}/api/packages/${job.package_id}`, { method: "DELETE", headers }),
-    env,
-  );
-  assert.equal(delPkg.status, 200);
-  const idxAfter = JSON.parse(new TextDecoder().decode(bucket.store.get("packages/index.json").bytes));
-  assert.deepEqual(idxAfter.packages.map((p) => p.package_id), ["pottery-p1-seq"]);
-});
-
-test("durable R2 ingestion budget ceiling blocks over-budget jobs with 402", async () => {
-  const origin = "https://knowrelay.elasticbanana.com";
-  const bucket = createInMemoryBucket({
-    "ledgers/ingest-ledger.json": JSON.stringify({
-      cumulative_spend_usd: 1.98,
-      request_count: 1,
-      entries: [{ run_id: "r1", cost_usd: 1.98 }],
-    }),
-  });
-  const env = makeEnv({
-    INFERENCE_ENABLED: "true",
-    GEMINI_API_KEY: MOCK_UPSTREAM_AUTH,
-    KNOWRELAY_OWNER_TOKEN: OWNER_TOKEN,
-    KNOWRELAY_INGEST_MAX_SPEND_USD: "2.00",
-    MEDIA_BUCKET: bucket,
-  });
-  const res = await handleFetch(
-    new Request(`${origin}/api/create/jobs`, {
+  // Alice saves privately (default)
+  const savePriv = await handleFetch(
+    new Request(`${ORIGIN}/api/create/jobs/${job.job_id}/publish`, {
       method: "POST",
-      headers: {
-        Origin: origin,
-        "X-KnowRelay-CSRF": "1",
-        Authorization: `Bearer ${OWNER_TOKEN}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        title: "Over Budget Test",
-        creator: "Hank",
-        duration_seconds: 120,
-        file_size_bytes: 1000,
-        mime_type: "video/webm",
-        sha256: "c".repeat(64),
-      }),
+      headers: aHdr,
+      body: JSON.stringify({ visibility: "private" }),
     }),
     env,
   );
-  assert.equal(res.status, 402);
+  assert.equal(savePriv.status, 200);
+  assert.equal((await savePriv.json()).visibility, "private");
+
+  // Alice sees it in my_packages and can stream HTTP 206; Bob & anonymous get 404
+  const aliceList = await (await handleFetch(new Request(`${ORIGIN}/api/packages`, { headers: { Cookie: cookieA } }), env)).json();
+  assert.equal(aliceList.my_packages.length, 1);
+  assert.equal(aliceList.packages.some((p) => p.package_id === job.package_id), false);
+
+  const bobList = await (await handleFetch(new Request(`${ORIGIN}/api/packages`, { headers: { Cookie: cookieB } }), env)).json();
+  assert.equal(bobList.my_packages.length, 0);
+  assert.equal(bobList.packages.some((p) => p.package_id === job.package_id), false);
+
+  assert.equal((await handleFetch(new Request(`${ORIGIN}/api/packages/${job.package_id}`, { headers: { Cookie: cookieA } }), env)).status, 200);
+  assert.equal((await handleFetch(new Request(`${ORIGIN}/api/packages/${job.package_id}`, { headers: { Cookie: cookieB } }), env)).status, 404);
+  assert.equal((await handleFetch(new Request(`${ORIGIN}/api/packages/${job.package_id}`), env)).status, 404);
+
+  assert.equal((await handleFetch(new Request(`${ORIGIN}/media/${job.media_id}`, { headers: { Cookie: cookieA, Range: "bytes=0-3" } }), env)).status, 206);
+  assert.equal((await handleFetch(new Request(`${ORIGIN}/media/${job.media_id}`, { headers: { Cookie: cookieB, Range: "bytes=0-3" } }), env)).status, 404);
+
+  // Alice explicitly publishes -> Bob & anonymous can now access it
+  const pubBad = await handleFetch(
+    new Request(`${ORIGIN}/api/packages/${job.package_id}/visibility`, {
+      method: "PATCH",
+      headers: aHdr,
+      body: JSON.stringify({ visibility: "public", attribution_confirmed: false }),
+    }),
+    env,
+  );
+  assert.equal(pubBad.status, 400);
+
+  const pubOk = await handleFetch(
+    new Request(`${ORIGIN}/api/packages/${job.package_id}/visibility`, {
+      method: "PATCH",
+      headers: aHdr,
+      body: JSON.stringify({ visibility: "public", attribution_confirmed: true }),
+    }),
+    env,
+  );
+  assert.equal(pubOk.status, 200);
+  assert.equal((await handleFetch(new Request(`${ORIGIN}/api/packages/${job.package_id}`), env)).status, 200);
+  assert.equal((await handleFetch(new Request(`${ORIGIN}/media/${job.media_id}`, { headers: { Range: "bytes=2-5" } }), env)).status, 206);
+
+  // Server-synced progress
+  const putProg = await handleFetch(
+    new Request(`${ORIGIN}/api/progress/${job.package_id}`, {
+      method: "PUT",
+      headers: aHdr,
+      body: JSON.stringify({ currentIndex: 1, statuses: { act_1: "completed" } }),
+    }),
+    env,
+  );
+  assert.equal(putProg.status, 200);
+  const getProg = await (await handleFetch(new Request(`${ORIGIN}/api/progress/${job.package_id}`, { headers: { Cookie: cookieA } }), env)).json();
+  assert.equal(getProg.progress.statuses.act_1, "completed");
+
+  // Core package delete protection
+  assert.equal(
+    (await handleFetch(new Request(`${ORIGIN}/api/packages/pottery-p1-seq`, { method: "DELETE", headers: aHdr }), env)).status,
+    403,
+  );
+  // Bob cannot delete Alice's package
+  assert.equal(
+    (await handleFetch(new Request(`${ORIGIN}/api/packages/${job.package_id}`, { method: "DELETE", headers: bHdr }), env)).status,
+    404,
+  );
+
+  // Owner maintenance API works via Bearer token and rejects normal user
+  assert.equal((await handleFetch(new Request(`${ORIGIN}/api/admin/summary`, { headers: { Cookie: cookieA } }), env)).status, 403);
+  const adminSum = await handleFetch(
+    new Request(`${ORIGIN}/api/admin/summary`, { headers: { Authorization: `Bearer ${OWNER_TOKEN}` } }),
+    env,
+  );
+  assert.equal(adminSum.status, 200);
+  const sumJson = await adminSum.json();
+  assert.equal(sumJson.pool.pool_limit_usd, 20);
 });

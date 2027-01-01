@@ -1,6 +1,6 @@
-import { initChrome, renderFooter, renderHeader } from "../lib/brand";
+import { fetchAuthState, formatUsd, signInWithGoogleUrl, signOut, type AuthState } from "../lib/authClient";
+import { GOOGLE_G_SVG, initChrome, renderFooter, renderHeader } from "../lib/brand";
 import { escapeHtml, formatMs } from "../lib/format";
-import { checkOwnerSession, lockOwnerSession, unlockOwnerSession } from "../lib/ownerAuth";
 
 const LICENSE_PRESETS: Record<string, string> = {
   "CC-BY-SA-4.0": "https://creativecommons.org/licenses/by-sa/4.0/",
@@ -76,7 +76,8 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
           <h1>Add a Video</h1>
           <p class="lead">
             Upload a demonstration recording to extract a structured, evidence-linked, multilingual knowledge package
-            using KnowRelay’s standard extraction pipeline. Review the draft before publishing it to the Library.
+            using KnowRelay’s standard extraction pipeline. New drafts save privately to your personal library by
+            default — you decide if and when to publish them publicly.
           </p>
         </div>
       </section>
@@ -219,9 +220,9 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
 
             <aside class="create-sidebar" aria-label="Cost estimate and processing status">
               <div class="pkg-card">
-                <h2>Cost Estimate</h2>
+                <h2>Cost Estimate &amp; Credits</h2>
                 <div id="estimate-box">
-                  <p class="muted">Unlock with your KnowRelay access code, select a video, and click <strong>Estimate Cost</strong> before running extraction.</p>
+                  <p class="muted">Sign in with Google, select a video, and click <strong>Estimate Cost</strong> before running extraction.</p>
                 </div>
               </div>
 
@@ -267,8 +268,14 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
   const stepsListEl = root.querySelector<HTMLElement>("#progress-steps-list")!;
   const resultSlot = root.querySelector<HTMLElement>("#extract-result-slot")!;
 
+  let authState: AuthState = {
+    authenticated: false,
+    google_configured: false,
+    user: null,
+    credits: null,
+    pool: null,
+  };
   let unlocked = false;
-  let configured = true;
   let inspected: FileInspection | null = null;
   let lastEstimateSufficient = false;
   let running = false;
@@ -323,59 +330,51 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
     submitBtn.disabled = !unlocked || !inspected || running || !lastEstimateSufficient;
   }
 
-  function renderAccessPanel(errMsg?: string): void {
-    if (!configured) {
-      accessPanel.className = "notice notice-danger";
-      accessPanel.innerHTML = `<p><strong>Ingestion unavailable:</strong> No KnowRelay access code is configured on this server.</p>`;
-      return;
-    }
-    if (unlocked) {
+  function renderAccessPanel(): void {
+    const noticeParam = new URLSearchParams(window.location.search).get("auth_notice");
+    if (authState.authenticated && authState.user) {
+      const userRem = formatUsd(authState.credits?.remaining_usd);
+      const userLim = formatUsd(authState.credits?.limit_usd ?? 1);
+      const poolRem = formatUsd(authState.pool?.remaining_usd);
+      const poolLim = formatUsd(authState.pool?.pool_limit_usd ?? 20);
       accessPanel.className = "notice notice-success";
       accessPanel.innerHTML = `
         <div class="access-unlocked-row">
-          <p><strong>KnowRelay access unlocked for this browser session.</strong> This same session also unlocks optional Live Coaching on the Practice page.</p>
-          <button type="button" class="btn btn-sm" id="create-lock-btn">Lock access</button>
+          <p>
+            <strong>Signed in as ${escapeHtml(authState.user.name)}</strong> (${escapeHtml(authState.user.email)}) ·
+            Your AI credits: <strong>${escapeHtml(userRem)}</strong> of ${escapeHtml(userLim)} ·
+            Demo pool: <strong>${escapeHtml(poolRem)}</strong> of ${escapeHtml(poolLim)} remaining.
+          </p>
+          <button type="button" class="btn btn-sm" id="create-signout-btn">Sign out</button>
         </div>`;
-      accessPanel.querySelector("#create-lock-btn")?.addEventListener("click", async () => {
-        await lockOwnerSession();
-        unlocked = false;
-        renderAccessPanel();
-        updateButtons();
+      accessPanel.querySelector("#create-signout-btn")?.addEventListener("click", async () => {
+        await signOut();
+        window.location.reload();
       });
       return;
     }
-    accessPanel.className = "notice";
+
+    if (authState.google_configured) {
+      accessPanel.className = "notice";
+      accessPanel.innerHTML = `
+        <div class="access-unlocked-row">
+          <p>
+            <strong>Sign in with Google to upload videos.</strong>
+            New accounts start with <strong>$1.00</strong> in AI credits. Your uploaded videos and drafts stay
+            <strong>private to your account</strong> unless you explicitly publish them.
+          </p>
+          <a class="auth-google-btn auth-google-btn-light" href="${escapeHtml(signInWithGoogleUrl("/create/"))}">${GOOGLE_G_SVG}<span>Sign in with Google</span></a>
+        </div>`;
+      return;
+    }
+
+    accessPanel.className = "notice notice-warning";
     accessPanel.innerHTML = `
-      <form id="create-unlock-form" class="unlock-inline-form">
-        <p><strong>Owner access required:</strong> Adding videos runs real Gemini inference. Enter your <strong>KnowRelay access code</strong> — this is a site access code, <strong>not</strong> a Google or Gemini API key.</p>
-        <div class="unlock-row">
-          <label for="create-code-input" class="sr-only">KnowRelay access code</label>
-          <input type="password" id="create-code-input" autocomplete="off" placeholder="Enter your KnowRelay access code" />
-          <button type="submit" class="btn btn-primary btn-sm" id="create-unlock-btn">Unlock</button>
-        </div>
-        ${errMsg ? `<p class="access-error mt-sm" role="alert">${escapeHtml(errMsg)}</p>` : ""}
-      </form>`;
-    accessPanel.querySelector<HTMLFormElement>("#create-unlock-form")?.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const input = accessPanel.querySelector<HTMLInputElement>("#create-code-input")!;
-      const btn = accessPanel.querySelector<HTMLButtonElement>("#create-unlock-btn")!;
-      const code = input.value.trim();
-      if (!code) {
-        renderAccessPanel("Enter your KnowRelay access code first.");
-        return;
-      }
-      btn.disabled = true;
-      const res = await unlockOwnerSession(code);
-      input.value = "";
-      if (!res.ok) {
-        renderAccessPanel(res.message);
-        return;
-      }
-      unlocked = true;
-      renderAccessPanel();
-      updateButtons();
-      if (inspected) void runEstimate();
-    });
+      <p>
+        <strong>Google Sign-In configuration is pending.</strong>
+        Public browsing, translations, and video-guided practice remain open to everyone.
+        ${noticeParam === "google_pending" ? "Video uploads will unlock automatically once Google Sign-In is enabled on this server." : "Once Google OAuth is enabled, anyone can sign in with Google to receive starter credits and create private knowledge packages."}
+      </p>`;
   }
 
   licenseSelect.addEventListener("change", () => {
@@ -418,9 +417,12 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
         };
         budget?: {
           ceiling_usd: number;
-          cumulative_spend_usd: number;
           remaining_usd: number;
+          user_remaining_usd?: number;
+          pool_remaining_usd?: number;
+          pool_limit_usd?: number;
           sufficient: boolean;
+          reason?: string | null;
         };
         message?: string;
         error?: string;
@@ -433,7 +435,14 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
       }
       const e = data.estimate;
       const b = data.budget;
+      const userRem = b.user_remaining_usd ?? b.remaining_usd;
+      const poolRem = b.pool_remaining_usd ?? b.remaining_usd;
+      const poolLim = b.pool_limit_usd ?? 20;
       lastEstimateSufficient = b.sufficient;
+      const insuffMsg =
+        b.reason === "global_pool_exhausted"
+          ? "The public demonstration pool does not have enough remaining budget for this clip."
+          : "Your account does not have enough remaining AI credit for this clip.";
       estimateBox.innerHTML = `
         <dl class="est-list">
           <div><dt>Video frame tokens</dt><dd class="mono">${e.frame_tokens.toLocaleString()}</dd></div>
@@ -442,10 +451,11 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
           <div><dt>Max output allowance</dt><dd class="mono">${e.expected_output_tokens.toLocaleString()}</dd></div>
           ${e.extra_languages_count > 0 ? `<div><dt>Extra translations (${e.extra_languages_count})</dt><dd class="mono">~$${e.extra_translation_cost_usd.toFixed(4)}</dd></div>` : ""}
           <div class="est-total"><dt>Conservative ceiling</dt><dd class="mono">$${e.total_estimated_cost_usd.toFixed(4)}</dd></div>
-          <div><dt>Remaining budget</dt><dd class="mono">$${b.remaining_usd.toFixed(4)} / $${b.ceiling_usd.toFixed(2)}</dd></div>
+          <div><dt>Your remaining credit</dt><dd class="mono">$${userRem.toFixed(4)} / $${b.ceiling_usd.toFixed(2)}</dd></div>
+          <div><dt>Demo pool remaining</dt><dd class="mono">$${poolRem.toFixed(4)} / $${poolLim.toFixed(2)}</dd></div>
         </dl>
         <p class="muted mt-sm">${escapeHtml(e.pricing_note)}</p>
-        ${b.sufficient ? "" : `<p class="access-error">Insufficient remaining budget for this clip.</p>`}
+        ${b.sufficient ? "" : `<p class="access-error">${escapeHtml(insuffMsg)}</p>`}
       `;
       updateButtons();
     } catch {
@@ -521,7 +531,7 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
     showError(null);
     resultSlot.innerHTML = "";
     if (!unlocked || !inspected) {
-      showError("Unlock with your KnowRelay access code and choose a valid video first.");
+      showError("Sign in with Google and choose a valid video first.");
       return;
     }
     const title = titleInput.value.trim();
@@ -662,16 +672,19 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
         "done",
         `${extData.counts?.actions || 0} steps, ${extData.counts?.evidence || 0} evidence links · ${totalTok.toLocaleString()} tokens · $${(extData.usage?.conservative_cost_usd || 0).toFixed(4)}.`,
       );
-      setStep("review", "done", "Draft generated. Review before adding to the public Library.");
+      setStep("review", "done", "Draft generated. Save privately to My Library or publish with attribution.");
 
       resultSlot.innerHTML = `
         <div class="notice notice-success">
           <p><strong>Draft ready!</strong> Extracted ${extData.counts?.actions || 0} steps, ${extData.counts?.evidence || 0} evidence links, ${extData.counts?.uncertainties || 0} open questions across ${extData.counts?.languages || 1} language(s).</p>
+          <p class="muted">Private by default: only your Google account can view this draft until you choose to publish it.</p>
           ${extData.audit?.quarantined_count ? `<p class="muted">${extData.audit.quarantined_count} invalid timestamp(s) were quarantined honestly rather than clamped.</p>` : ""}
           <div class="act-actions">
             <a class="btn btn-primary" href="${escapeHtml(extData.review_url)}">Review in Evidence Studio</a>
           </div>
         </div>`;
+      authState = await fetchAuthState();
+      renderAccessPanel();
       void runEstimate();
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Processing failed.";
@@ -686,9 +699,8 @@ export async function renderCreate(root: HTMLElement): Promise<void> {
   });
 
   renderSteps();
-  const auth = await checkOwnerSession();
-  configured = auth.configured;
-  unlocked = auth.authenticated;
+  authState = await fetchAuthState();
+  unlocked = authState.authenticated;
   renderAccessPanel();
   updateButtons();
 }

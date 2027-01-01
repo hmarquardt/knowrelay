@@ -23,9 +23,10 @@ const TOPICS: HelpTopic[] = [
     title: "How to explore a knowledge package",
     bodyHtml: `
       <ul>
-        <li>Switch between <strong>Procedure</strong>, <strong>Claims</strong>, <strong>Evidence</strong>, <strong>Glossary</strong>, and <strong>Uncertainty</strong> tabs.</li>
+        <li>Switch between <strong>Procedure</strong>, <strong>Beyond the transcript</strong>, <strong>Claims</strong>, <strong>Evidence</strong>, <strong>Glossary</strong>, and <strong>Uncertainty</strong> tabs.</li>
+        <li>Open <strong>Beyond the transcript</strong> to see visual-only steps, hand placement, and deictic cues (“here”, “like this”) that audio transcripts alone miss.</li>
         <li>Use <strong>Language view</strong> to compare original-language text side by side with technical and literal translations (or read visual-only mode when no speech is present).</li>
-        <li>Select any package from the top dropdown or browse the <a href="/library/">Library</a>.</li>
+        <li>Select any package from the top dropdown, browse the <a href="/library/">Library</a>, or click <strong>Practice this skill</strong> to step straight into practice mode.</li>
       </ul>
     `,
   },
@@ -46,10 +47,11 @@ const TOPICS: HelpTopic[] = [
     title: "How to add a video",
     bodyHtml: `
       <ol>
-        <li>Open <a href="/create/">Add a Video</a> and unlock with your <strong>KnowRelay access code</strong> (this is a site access code — <em>not</em> a Google/Gemini API key).</li>
+        <li>Open <a href="/create/">Add a Video</a> and <strong>Sign in with Google</strong> (requests basic identity only: <code>openid</code>, <code>email</code>, and <code>profile</code>). New accounts start with <strong>$1.00</strong> in AI credits.</li>
         <li>Choose a WebM or MP4 video (up to 50 MB / 5 minutes). Your browser reads duration and computes a SHA-256 hash automatically.</li>
-        <li>Enter title, creator, provenance, and license details, plus source/translation languages.</li>
-        <li>Review the conservative cost estimate before submitting, monitor real processing steps, inspect the draft in the Evidence Studio, and click <strong>Approve &amp; Save to Library</strong>.</li>
+        <li>Enter title, creator, provenance, and license details, plus source and translation languages.</li>
+        <li>Review the conservative cost estimate before submitting, monitor real processing steps, and inspect the draft in the Evidence Studio.</li>
+        <li>Save privately to <strong>My Library</strong> (default — only you can see it), or publish to the Public Library once you confirm creator attribution and licensing.</li>
       </ol>
     `,
   },
@@ -58,9 +60,9 @@ const TOPICS: HelpTopic[] = [
     title: "How to use interactive coaching",
     bodyHtml: `
       <ul>
-        <li><strong>Video-Guided Practice Mode</strong> works without signing in, without a camera, and without an access code.</li>
-        <li><strong>Optional Interactive Gemini Live Coaching</strong> unlocks with your <strong>KnowRelay access code</strong> once per browser session (stored as an HttpOnly cookie — never an API key in your browser).</li>
-        <li>Angle your camera ~45° downward over a contrasting flat surface with solid matte paper, click <strong>Start Live Coaching</strong>, tap <strong>Check my fold</strong> or speak naturally, and click <strong>Mark step complete</strong> yourself when ready.</li>
+        <li><strong>Video-Guided Practice Mode</strong> works without signing in, without a camera, and without using any AI credits.</li>
+        <li><strong>Optional Interactive Gemini Live Coaching</strong> unlocks when you <strong>Sign in with Google</strong> (1 active session per account, up to 5 minutes per session; start a new session anytime while credits and global capacity remain).</li>
+        <li>Angle your camera ~45° downward over a contrasting flat surface, click <strong>Start Live Coaching</strong>, tap <strong>Check my work</strong> or speak naturally, and re-check after making an adjustment. You always confirm each completed step yourself.</li>
         <li>Click <strong>Stop session</strong> when finished to turn off your camera/mic and end the remote AI session cleanly.</li>
       </ul>
     `,
@@ -91,21 +93,21 @@ function pageSummaryFor(activePath: string): { heading: string; text: string; op
   if (activePath.startsWith("/learn/")) {
     return {
       heading: "On this page — Practice & Live Coaching",
-      text: "Video-guided practice is open to everyone without signing in. Scroll down if you want to unlock optional Gemini Live camera coaching with your KnowRelay access code.",
+      text: "Video-guided practice is open to everyone without signing in. Sign in with Google to sync progress and unlock optional Gemini Live camera coaching.",
       openIds: ["coaching", "labels"],
     };
   }
   if (activePath.startsWith("/create/")) {
     return {
       heading: "On this page — Add a Video",
-      text: "Unlock with your KnowRelay access code (not an API key), pick a WebM or MP4 clip, check the cost estimate before submitting, and review the generated draft before saving it to the Library.",
+      text: "Sign in with Google to get starter AI credits, upload a WebM or MP4 clip, check the cost estimate before submitting, and save your draft privately or publish it with attribution.",
       openIds: ["create", "labels"],
     };
   }
   if (activePath.startsWith("/library/")) {
     return {
       heading: "On this page — Knowledge Library",
-      text: "Browse published demonstrations across pottery, grafting, origami, and any newly approved uploads. Click Open in Studio to inspect evidence or Add a Video to process a new clip.",
+      text: "Browse published demonstrations or sign in with Google to manage My Library (private uploads, explicit publishing, and remaining AI credits).",
       openIds: ["what", "explore", "create"],
     };
   }
