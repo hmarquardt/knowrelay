@@ -129,7 +129,7 @@ export function renderAbout(root: HTMLElement): void {
           <p>
             KnowRelay calls the <strong>Gemini Developer API directly</strong> from its Cloudflare
             Worker and Python tooling at
-            <span class="mono">generativelanguage.googleapis.com/v1beta</span>. It does not route
+            <span class="mono">generativelanguage.<wbr>googleapis.com/<wbr>v1beta</span>. It does not route
             production inference through a third-party model broker, and long-lived API keys stay
             server-side.
           </p>

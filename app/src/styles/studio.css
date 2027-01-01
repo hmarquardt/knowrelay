@@ -216,10 +216,9 @@ p {
 
 .header-inner {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px 24px;
+  gap: clamp(12px, 5vw - 48px, 24px);
   padding-top: 14px;
   padding-bottom: 14px;
 }
@@ -227,6 +226,7 @@ p {
 .brand {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 10px;
   text-decoration: none;
   color: var(--ivory);
@@ -260,9 +260,15 @@ p {
 
 .site-nav {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 4px 6px;
+  min-width: 0;
+}
+
+.site-nav > .nav-link {
+  flex-shrink: 0;
+  padding-inline: clamp(8px, 4vw - 40px, 12px);
+  white-space: nowrap;
 }
 
 .nav-link {
@@ -293,6 +299,13 @@ p {
   color: #ffffff;
   font-weight: 700;
   border-bottom-color: var(--brass);
+}
+
+.compact-add-video,
+.compact-menu-toggle,
+.compact-auth-identity,
+.compact-auth-balance-label {
+  display: none;
 }
 
 /* Footer */
@@ -2365,6 +2378,7 @@ textarea {
   display: inline-flex;
   align-items: center;
   margin-left: 4px;
+  min-width: 0;
 }
 
 .auth-google-btn {
@@ -2430,9 +2444,25 @@ textarea {
   flex-shrink: 0;
 }
 
+.auth-profile,
+.auth-balance {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.auth-balance,
+.auth-signout-btn {
+  flex-shrink: 0;
+}
+
 .auth-name {
   font-weight: 600;
   white-space: nowrap;
+  max-inline-size: 7rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .auth-credits {
@@ -2461,13 +2491,6 @@ textarea {
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
-}
-
-@media (max-width: 640px) {
-  .auth-signout-btn {
-    min-height: 44px;
-    padding: 0 12px;
-  }
 }
 
 .auth-signout-btn:focus-visible {
@@ -2619,25 +2642,201 @@ textarea {
   }
 }
 
-/* Minor header wrapping safeguard for narrow mobile viewports */
-@media (max-width: 480px) {
+/* Keep the full navigation on screens that have room for the administrator account. */
+@media (width < 1200px) {
+  .site-header {
+    position: relative;
+    z-index: 30;
+  }
+
+  .header-inner {
+    justify-content: flex-start;
+    gap: 8px;
+    padding-block: 6px;
+    padding-left: max(12px, env(safe-area-inset-left));
+    padding-right: max(12px, env(safe-area-inset-right));
+  }
+
+  .header-inner .brand {
+    gap: 6px;
+    white-space: nowrap;
+  }
+
+  .brand-text strong {
+    font-size: 1.125rem;
+  }
+
+  .brand-sub,
+  .site-nav > .nav-link-cta,
+  .auth-name {
+    display: none;
+  }
+
+  .compact-add-video {
+    display: inline-flex;
+    gap: 5px;
+    margin: 0 0 0 auto;
+    padding-inline: 9px;
+    white-space: nowrap;
+    font-size: 0.875rem;
+    font-weight: 600;
+  }
+
+  .compact-add-video.is-active {
+    text-decoration: underline;
+    background: var(--teal-deep);
+  }
+
+  .compact-menu-toggle {
+    display: grid;
+    place-items: center;
+    flex: 0 0 44px;
+    min-height: 44px;
+    border: 1px solid #a9c1bd;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--ivory);
+    cursor: pointer;
+  }
+
+  .compact-menu-toggle:focus-visible {
+    outline-color: var(--brass);
+  }
+
+  .compact-menu-icon {
+    position: relative;
+    width: 18px;
+    height: 2px;
+    background: currentColor;
+  }
+
+  .compact-menu-icon::before,
+  .compact-menu-icon::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: currentColor;
+  }
+
+  .compact-menu-icon::before { transform: translateY(-6px); }
+  .compact-menu-icon::after { transform: translateY(6px); }
+
+  .compact-menu-toggle[aria-expanded="true"] .compact-menu-icon { background: transparent; }
+  .compact-menu-toggle[aria-expanded="true"] .compact-menu-icon::before { transform: rotate(45deg); }
+  .compact-menu-toggle[aria-expanded="true"] .compact-menu-icon::after { transform: rotate(-45deg); }
+
+  .compact-menu-toggle:active,
+  .compact-menu-toggle[aria-expanded="true"],
+  .compact-add-video:active {
+    background: var(--teal-deep);
+  }
+
   .site-nav {
+    display: none;
+    position: absolute;
+    inset-block-start: calc(100% + 3px);
+    inset-inline-end: max(12px, env(safe-area-inset-right));
+    inline-size: min(24rem, calc(100% - max(12px, env(safe-area-inset-left)) - max(12px, env(safe-area-inset-right))));
+    max-block-size: calc(100vh - 66px);
+    max-block-size: calc(100dvh - 66px);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-content: start;
     gap: 4px;
+    padding: 10px;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scroll-behavior: auto;
+    background: var(--teal-deep);
+    border: 1px solid #a9c1bd;
+    border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+    box-shadow: 0 12px 24px rgba(17, 38, 37, 0.25);
   }
 
-  .nav-link {
-    padding: 0 9px;
-    font-size: 0.88rem;
+  .compact-menu-toggle[aria-expanded="true"] + .site-nav {
+    display: grid;
   }
 
-  .auth-slot {
+  .site-nav > .nav-link {
+    padding-inline: 10px;
+  }
+
+  .site-nav .nav-link.is-active {
+    background: var(--teal-mid);
+  }
+
+  .site-nav .nav-link:active {
+    background: var(--teal);
+  }
+
+  .site-nav .help-trigger-btn {
     margin-left: 0;
+    padding-inline: 10px;
+    justify-self: start;
+    border-radius: var(--radius-sm);
+  }
+
+  .site-nav .help-trigger-btn:active,
+  .site-nav .auth-signout-btn:active {
+    background: var(--ivory);
+    color: var(--teal-deep);
+  }
+
+  .auth-slot:not(:empty) {
+    grid-column: 1 / -1;
+    display: block;
+    margin: 4px 0 0;
+    padding-top: 8px;
+    border-top: 1px solid #60827e;
+  }
+
+  .auth-slot:empty {
+    display: none;
+  }
+
+  .auth-slot .auth-google-btn {
+    width: 100%;
   }
 
   .auth-chip {
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+    border: 0;
+    background: transparent;
     border-radius: var(--radius-md);
-    padding: 6px 8px;
+    padding: 2px 0 0;
+  }
+
+  .auth-profile {
+    grid-column: 1 / -1;
+  }
+
+  .compact-auth-identity {
+    display: grid;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .compact-auth-identity > span,
+  .compact-auth-balance-label {
+    color: #cfe0dd;
+  }
+
+  .auth-balance {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0;
+  }
+
+  .compact-auth-balance-label {
+    display: block;
+    font-size: 0.8rem;
+  }
+
+  .auth-signout-btn {
+    min-height: 44px;
+    padding-inline: 12px;
+    font-size: 0.875rem;
   }
 }
 

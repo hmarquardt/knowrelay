@@ -132,7 +132,11 @@ function pageSummaryFor(activePath: string): { heading: string; text: string; op
   };
 }
 
-export function attachHelpDialog(root: HTMLElement, activePath: string): void {
+export function attachHelpDialog(
+  root: HTMLElement,
+  activePath: string,
+  closeNavigation?: () => HTMLButtonElement | undefined,
+): void {
   const trigger = root.querySelector<HTMLButtonElement>("#kr-help-trigger");
   if (!trigger) return;
 
@@ -176,21 +180,19 @@ export function attachHelpDialog(root: HTMLElement, activePath: string): void {
 
   document.body.appendChild(dialog);
 
-  const close = () => {
-    if (dialog.open) dialog.close();
-    trigger.focus();
-  };
+  let returnFocus = trigger;
+  const close = () => dialog.close();
 
   trigger.addEventListener("click", () => {
+    returnFocus = closeNavigation?.() || trigger;
     dialog.showModal();
+  });
+  dialog.addEventListener("close", () => {
+    (returnFocus.getClientRects().length ? returnFocus : trigger).focus({ preventScroll: true });
   });
   dialog.querySelector("#kr-help-close")?.addEventListener("click", close);
   dialog.querySelector("#kr-help-done")?.addEventListener("click", close);
   dialog.addEventListener("click", (ev) => {
     if (ev.target === dialog) close();
-  });
-  dialog.addEventListener("cancel", (ev) => {
-    ev.preventDefault();
-    close();
   });
 }
