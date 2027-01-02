@@ -18,7 +18,7 @@ function renderPackageCard(pkg: ExtendedEntry, showOwnerControls: boolean): stri
     pkg.visibility === "private"
       ? `<span class="tag tag-warning">Private (Only You)</span>`
       : pkg.is_user_package
-        ? `<span class="tag tag-independently_verified_fact">Published by You</span>`
+        ? `<span class="tag tag-neutral">Published by You</span>`
         : `<span class="tag tag-observed_action">Public Demonstration</span>`;
   const langList = pkg.languages.map((l) => l.display_label).join(" · ");
   const claimSummary = Object.entries(pkg.claim_epistemic_counts || {})
@@ -56,7 +56,7 @@ function renderPackageCard(pkg: ExtendedEntry, showOwnerControls: boolean): stri
       </div>
       <div class="act-actions">
         <a class="btn btn-primary" href="/explore/${encodeURIComponent(pkg.package_id)}/">Open in Studio</a>
-        <a class="btn" href="/explore/${encodeURIComponent(pkg.package_id)}/?tab=tacit">Beyond Transcript</a>
+        <a class="btn" href="/explore/${encodeURIComponent(pkg.package_id)}/?tab=tacit">Beyond the Transcript</a>
         <a class="btn" href="/learn/${encodeURIComponent(pkg.package_id)}/">Practice</a>
         ${ownerBtns}
       </div>

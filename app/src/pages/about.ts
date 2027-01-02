@@ -66,12 +66,13 @@ export function renderAbout(root: HTMLElement): void {
                 <h3>Validate &amp; persist once</h3>
                 <p>
                   Strict <span class="mono">MM:SS</span> timestamps, epistemic labels, uncertainties,
-                  literal transcripts, and technical interpretations compile into a versioned package
-                  persisted in R2.
+                  a dedicated full-transcript artifact, and technical interpretations compile into a
+                  versioned package persisted in R2.
                 </p>
                 <div class="arch-chips">
                   <span>Deterministic compiler</span>
                   <span>Package JSON</span>
+                  <span>Full transcript artifact</span>
                 </div>
               </li>
               <li class="arch-node arch-node-public">
@@ -79,8 +80,9 @@ export function renderAbout(root: HTMLElement): void {
                 <h3>Evidence Explorer Studio</h3>
                 <p>
                   Anyone can synchronize footage with steps, claims, glossary terms, uncertainties,
-                  and <em>Beyond the Transcript</em> observations — including cached literal
-                  transcript translations with no repeated inference.
+                  the complete <em>Full Transcript</em> with original/translated selection, and
+                  <em>Beyond the Transcript</em> visual observations — with cached literal
+                  translations and no repeated inference.
                 </p>
                 <div class="arch-chips">
                   <span>No login required</span>
@@ -202,7 +204,7 @@ export function renderAbout(root: HTMLElement): void {
               <h3>Gemini Files API</h3>
               <p class="muted">
                 Uploaded videos are transferred to Gemini’s Files API for processing, polled until
-                active, and deleted immediately after extraction completes.
+                active, and deleted immediately after extraction/transcription completes or fails.
               </p>
             </article>
             <article class="capability-card">

@@ -9,8 +9,8 @@
 - **Owner:** Hank Marquardt
 - **Brand:** Elastic Banana
 - **Repository:** `hmarquardt/knowrelay` (single monorepo; default branch `main`; currently **PUBLIC**)
-- **Proposed production URL:** `https://knowrelay.elasticbanana.com` (not yet provisioned)
-- **Proposed preview URL:** `https://knowrelay-preview.hmarquardt.workers.dev` (not yet provisioned)
+- **Production URL (live):** `https://knowrelay.elasticbanana.com` (dedicated Worker `knowrelay`; no separate preview environment)
+- **Operational docs:** see `README.md` and `docs/deployment-and-rollback.md` for the current implemented system.
 - **Hackathon deadline:** January 11, 2027, 1:59 AM Central
 - **Internal completion target:** January 10, 2027, noon Central
 

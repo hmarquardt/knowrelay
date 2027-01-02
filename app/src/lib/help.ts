@@ -23,8 +23,9 @@ const TOPICS: HelpTopic[] = [
     title: "How to explore a knowledge package",
     bodyHtml: `
       <ul>
-        <li>Switch between <strong>Procedure</strong>, <strong>Beyond the transcript</strong>, <strong>Claims</strong>, <strong>Evidence</strong>, <strong>Glossary</strong>, and <strong>Uncertainty</strong> tabs.</li>
-        <li>Open <strong>Beyond the transcript</strong> to see visual-only steps, hand placement, and deictic cues (“here”, “like this”) that audio transcripts alone miss.</li>
+        <li>Switch between <strong>Procedure</strong>, <strong>Full Transcript</strong>, <strong>Beyond the Transcript</strong>, <strong>Claims</strong>, <strong>Evidence</strong>, <strong>Glossary</strong>, and <strong>Uncertainty</strong> tabs.</li>
+        <li>Open <strong>Full Transcript</strong> to follow the complete timestamped speech record with original/translated language selection. Unintelligible speech is marked honestly instead of guessed.</li>
+        <li>Open <strong>Beyond the Transcript</strong> to see visual-only steps, hand placement, and deictic cues (“here”, “like this”) that audio transcripts alone miss.</li>
         <li>Use <strong>Language view</strong> to compare original-language text side by side with technical and literal translations (or read visual-only mode when no speech is present).</li>
         <li>Select any package from the top dropdown, browse the <a href="/library/">Library</a>, or click <strong>Practice this skill</strong> to step straight into practice mode.</li>
       </ul>
@@ -48,9 +49,9 @@ const TOPICS: HelpTopic[] = [
     bodyHtml: `
       <ol>
         <li>Open <a href="/create/">Add a Video</a> and <strong>Sign in with Google</strong> (requests basic identity only: <code>openid</code>, <code>email</code>, and <code>profile</code>). New accounts start with <strong>$1.00</strong> in AI credits.</li>
-        <li>Choose an MP4, MOV, or WebM recording up to five minutes. You can preview a locally optimized copy or upload the original. KnowRelay computes a SHA-256 hash of the version you upload.</li>
+        <li>Choose an MP4, MOV, or WebM recording up to five minutes. Original-quality upload is the default; optional local FFmpeg compression can be slow on mobile devices, so use the original if compression would increase file size. KnowRelay computes a SHA-256 hash of the version you upload.</li>
         <li>Enter title, creator, provenance, and license details, plus source and translation languages.</li>
-        <li>Review the conservative cost estimate before submitting, monitor real processing steps, and inspect the draft in the Evidence Studio.</li>
+        <li>Review the conservative cost estimate (including extraction, dedicated transcription, and translations) before submitting, monitor real processing steps, and inspect the draft in the Evidence Studio.</li>
         <li>Save privately to <strong>My Library</strong> (default — only you can see it), or publish to the Public Library once you confirm creator attribution and licensing.</li>
       </ol>
     `,
@@ -100,7 +101,7 @@ function pageSummaryFor(activePath: string): { heading: string; text: string; op
   if (activePath.startsWith("/create/")) {
     return {
       heading: "On this page — Add a Video",
-      text: "Sign in with Google to get starter AI credits, upload a WebM or MP4 clip, check the cost estimate before submitting, and save your draft privately or publish it with attribution.",
+      text: "Sign in with Google to get starter AI credits, upload an MP4, MOV, or WebM clip (original quality is the default), check the cost estimate before submitting, and save your draft privately or publish it with attribution.",
       openIds: ["create", "labels"],
     };
   }

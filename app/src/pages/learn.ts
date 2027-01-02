@@ -62,7 +62,7 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
       <section class="page-header">
         <div class="container">
           <div class="tag-row">
-            <span class="tag tag-independently_verified_fact">Video-Guided Practice: Open to everyone</span>
+            <span class="tag tag-neutral">Video-Guided Practice: Open to everyone</span>
           </div>
           <h1 id="learn-title">Loading practice session…</h1>
           <p id="learn-desc" class="lead">Follow along with synced reference clips step by step. Sign in with Google below to unlock interactive Gemini Live coaching and save progress across devices.</p>
@@ -235,7 +235,7 @@ export async function renderLearn(root: HTMLElement): Promise<void> {
           <div class="practice-actions">
             <button type="button" class="btn btn-sm" id="reset-progress-btn">Reset session progress</button>
             <a class="btn btn-sm" href="/explore/${encodeURIComponent(view.package_id)}/">Inspect in Studio</a>
-            <a class="btn btn-sm" href="/explore/${encodeURIComponent(view.package_id)}/?tab=tacit">Beyond Transcript</a>
+            <a class="btn btn-sm" href="/explore/${encodeURIComponent(view.package_id)}/?tab=tacit">Beyond the Transcript</a>
           </div>
         </div>
       </aside>

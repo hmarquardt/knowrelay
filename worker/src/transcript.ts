@@ -153,7 +153,10 @@ function normalizeLanguageTag(raw: unknown): string {
   const clean = raw.trim();
   if (!clean || clean.toLowerCase() === "auto") return "und";
   if (!/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(clean)) return "und";
-  return clean.length <= 2 ? clean.toLowerCase() : `${clean.split("-")[0].toLowerCase()}-${clean.split("-").slice(1).join("-")}`;
+  const lower = clean.toLowerCase();
+  if (lower === "und") return "und";
+  const parts = clean.split("-");
+  return [parts[0].toLowerCase(), ...parts.slice(1)].join("-");
 }
 
 function normalizeSegmentId(raw: unknown, index: number, used: Set<string>): string {
@@ -564,10 +567,7 @@ export async function requestTranscriptTranslations(opts: {
     };
   }
   const prompt = buildTranscriptTranslationPrompt(items, opts.targetLanguage);
-  const maxOutputTokens = Math.min(
-    16384,
-    Math.max(2048, Math.ceil(items.reduce((sum, item) => sum + item.source_text.length, 0) / 2)),
-  );
+  const maxOutputTokens = 16384;
   const controller = createAbortTimeout(opts.timeoutMs ?? 90_000);
   const fetchImpl = opts.fetchImpl;
   let res: Response;

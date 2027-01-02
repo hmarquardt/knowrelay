@@ -78,7 +78,7 @@ export function renderHome(root: HTMLElement): void {
               <p class="eyebrow">KnowRelay Apprenticeship</p>
               <ul>
                 <li>Structured stages, dependencies, recovery paths, and open uncertainties.</li>
-                <li>Timestamped <em>Beyond the transcript</em> visual observations linked to footage.</li>
+                <li>Timestamped <em>Beyond the Transcript</em> visual observations linked to footage.</li>
                 <li>Side-by-side original language, literal rendering, and technical meaning.</li>
                 <li>Video-guided practice for everyone, plus Google sign-in Gemini Live coaching.</li>
               </ul>
@@ -111,7 +111,7 @@ export function renderHome(root: HTMLElement): void {
               </div>
               <div class="act-actions">
                 <a class="btn btn-primary" href="/explore/pottery-p1-seq/">Explore Pottery</a>
-                <a class="btn" href="/explore/pottery-p1-seq/?tab=tacit">Beyond Transcript</a>
+                <a class="btn" href="/explore/pottery-p1-seq/?tab=tacit">Beyond the Transcript</a>
               </div>
             </article>
 
@@ -130,7 +130,7 @@ export function renderHome(root: HTMLElement): void {
               </div>
               <div class="act-actions">
                 <a class="btn btn-copper" href="/explore/enxertia-p1-full-segmented-v2/">Explore Grafting</a>
-                <a class="btn" href="/explore/enxertia-p1-full-segmented-v2/?tab=tacit">Beyond Transcript</a>
+                <a class="btn" href="/explore/enxertia-p1-full-segmented-v2/?tab=tacit">Beyond the Transcript</a>
               </div>
             </article>
 

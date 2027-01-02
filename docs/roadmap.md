@@ -1,6 +1,8 @@
 # KnowRelay Implementation Roadmap
 
-- **Current date:** December 31, 2026
+> **Status note (2027-01-02):** This file preserves the original phase plan. The production application, budget-metered Gemini ingestion/transcription/translation, Studio, Practice, Google auth, admin controls, and canonical deployment pipeline are implemented and live. For current capabilities and limitations see [README.md](../README.md) and [Submission-Readiness Checklist](submission-readiness-checklist.md).
+
+- **Plan date:** December 31, 2026
 - **Internal completion target:** January 10, 2027, noon Central (~10 days remaining)
 - **Competition deadline:** January 11, 2027, 1:59 AM Central
 

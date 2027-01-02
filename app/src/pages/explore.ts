@@ -410,7 +410,7 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
     ${
       isUndMode
         ? `<div id="und-mode-note" class="notice notice-warning">
-             <p><strong>Visual observation mode:</strong> No spoken language was confirmed in this recording (<span class="mono">und</span>). KnowRelay displays visual observations in English and deliberately omits fabricated quotations, translations, or cultural explanations.</p>
+             <p><strong>Visual observation mode:</strong> No single spoken language was confirmed for procedural extraction (<span class="mono">und</span>). KnowRelay displays visual observations in English without fabricating quotations or cultural explanations; the dedicated Full Transcript preserves only audible fragments and marks unclear speech honestly.</p>
            </div>`
         : ""
     }
@@ -419,7 +419,7 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
       <div class="tab-bar" role="tablist" aria-label="Inspector sections">
         <button type="button" class="tab-btn" role="tab" id="tab-procedure" data-tab="procedure" aria-controls="panel-inspector">Procedure (${view.procedure_outline.length})</button>
         <button type="button" class="tab-btn" role="tab" id="tab-transcript" data-tab="transcript" aria-controls="panel-inspector">Full Transcript (${transcriptSegments.length})</button>
-        <button type="button" class="tab-btn" role="tab" id="tab-tacit" data-tab="tacit" aria-controls="panel-inspector">Beyond the transcript (${tacitMoments.length})</button>
+        <button type="button" class="tab-btn" role="tab" id="tab-tacit" data-tab="tacit" aria-controls="panel-inspector">Beyond the Transcript (${tacitMoments.length})</button>
         <button type="button" class="tab-btn" role="tab" id="tab-claims" data-tab="claims" aria-controls="panel-inspector">Claims (${view.procedure_outline.reduce((n, a) => n + a.claims.length, 0)})</button>
         <button type="button" class="tab-btn" role="tab" id="tab-evidence" data-tab="evidence" aria-controls="panel-inspector">Evidence (${view.evidence_explorer.length})</button>
         <button type="button" class="tab-btn" role="tab" id="tab-glossary" data-tab="glossary" aria-controls="panel-inspector">Glossary (${view.glossary.length})</button>
@@ -1333,7 +1333,7 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
     if (!transcript) {
       return `
         <div class="notice">
-          <p><strong>Full transcript unavailable for this package.</strong> This package predates the dedicated full-transcript artifact. Procedure steps, evidence excerpts, and Beyond the transcript remain fully available.</p>
+          <p><strong>Full transcript unavailable for this package.</strong> This package predates the dedicated full-transcript artifact. Procedure steps, evidence excerpts, and Beyond the Transcript remain fully available.</p>
         </div>`;
     }
     const sourceLang = transcript.source_language || resolveSourceLanguage(view);
@@ -1455,7 +1455,7 @@ export async function renderExplore(root: HTMLElement): Promise<void> {
 
     return `
       <div class="notice">
-        <p><strong>Beyond the transcript:</strong> Real moments where video reveals hand placement, tool angle, spatial alignment, visual inspection, or silent technique that spoken words alone leave incomplete. All items carry their epistemic label and link directly to the source footage.</p>
+        <p><strong>Beyond the Transcript:</strong> Real moments where video reveals hand placement, tool angle, spatial alignment, visual inspection, or silent technique that spoken words alone leave incomplete. All items carry their epistemic label and link directly to the source footage.</p>
       </div>
       ${toggleHtml}
       ${tacitMoments
